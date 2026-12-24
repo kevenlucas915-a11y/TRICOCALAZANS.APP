@@ -31,7 +31,7 @@ export interface UsuarioProfissional {
 
   // Campanha de convite (link de acesso) — gravado pelo servidor no resgate.
   // O snapshot só vale enquanto planoMetodo === 'convite'.
-  campanhaCodigo?: string;
+  campanhaCodigo?: string | null;
   planoLimitePacientes?: number | null; // null = ilimitado
-  planoRecursos?: RecursosPlano;
+  planoRecursos?: RecursosPlano | null;
 }
