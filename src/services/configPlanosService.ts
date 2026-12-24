@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, getDocs, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
   ConfigPlano,
@@ -42,11 +42,22 @@ export async function carregarConfigPlanos(forcar = false): Promise<ResultadoCon
   if (promessaCarga && !forcar) return promessaCarga;
   promessaCarga = (async () => {
     try {
-      const snapshot = await getDocs(collection(db, COLECAO_CONFIG_PLANOS));
+      // Leitura documento a documento: as regras publicadas permitem o
+      // get público de cada plano, mas negam listar a coleção para o
+      // usuário comum. Listar fazia a conta comum cair nos padrões do
+      // código (degustação = 1 paciente), ignorando o que o admin salvou.
+      const resultados = await Promise.allSettled(
+        PLANOS_CONFIGURAVEIS.map((planoId) => getDoc(doc(db, COLECAO_CONFIG_PLANOS, planoId)))
+      );
       const parciais: Record<string, unknown> = {};
-      snapshot.forEach((documento) => {
-        parciais[documento.id] = documento.data();
+      resultados.forEach((resultado, indice) => {
+        if (resultado.status === 'fulfilled' && resultado.value.exists()) {
+          parciais[PLANOS_CONFIGURAVEIS[indice]] = resultado.value.data();
+        }
       });
+      if (resultados.every((resultado) => resultado.status === 'rejected')) {
+        throw (resultados[0] as PromiseRejectedResult).reason;
+      }
       const temDocumento = PLANOS_CONFIGURAVEIS.some((planoId) => parciais[planoId] !== undefined);
       cache = {
         configs: mesclarConfigsPlanos(parciais),
