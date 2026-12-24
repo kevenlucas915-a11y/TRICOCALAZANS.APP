@@ -23,13 +23,14 @@ import { useAuth } from '../context/AuthContext';
 interface LoginViewProps {
   onLoginSucesso?: (foiCadastro?: boolean) => void;
   onContinuarComoVisitante?: () => void;
+  abaInicial?: 'login' | 'cadastro';
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLoginSucesso, onContinuarComoVisitante }) => {
+export const LoginView: React.FC<LoginViewProps> = ({ onLoginSucesso, onContinuarComoVisitante, abaInicial = 'login' }) => {
   const { loginComEmailESenha, cadastrarComEmailESenha, loginComGoogle, enviarEmailRedefinicao, carregandoAuth } = useAuth();
 
   // Aba ativa: 'login' ou 'cadastro'
-  const [abaAtiva, setAbaAtiva] = useState<'login' | 'cadastro'>('login');
+  const [abaAtiva, setAbaAtiva] = useState<'login' | 'cadastro'>(abaInicial);
 
   // Campos do formulário de login
   const [loginEmail, setLoginEmail] = useState('');
