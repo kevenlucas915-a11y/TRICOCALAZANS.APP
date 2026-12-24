@@ -466,14 +466,25 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Campanhas de link único de acesso e resgates: acesso direto negado.
-    // Quem lê/grava é o servidor (firebase-admin) com transação;
-    // admin pode consultar direto no console/app se precisar.
+    // Campanhas de link único de acesso e resgates, direto pelo app
+    // (sem credencial de servidor): leitura pública da campanha, escrita
+    // só admin, e usuário logado só consome 1 vaga de campanha ativa.
     match /campanhas_convite/{codigo} {
-      allow read, write: if isAdmin();
+      allow read: if true;
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (request.auth != null
+            && resource.data.ativo == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['vagasUsadas'])
+            && request.resource.data.vagasUsadas == resource.data.vagasUsadas + 1
+            && request.resource.data.vagasUsadas <= resource.data.vagasTotal);
     }
     match /resgates_convite/{resgateId} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
+      allow create: if request.auth != null
+        && incoming().uid == request.auth.uid
+        && resgateId == incoming().codigo + '_' + request.auth.uid;
+      allow update, delete: if isAdmin();
     }
 
     // Registro de uso de IA: leitura só pelo próprio usuário; escrita false (restrita ao backend)
