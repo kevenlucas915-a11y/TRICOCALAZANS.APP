@@ -480,11 +480,44 @@ service cloud.firestore {
             && request.resource.data.vagasUsadas <= resource.data.vagasTotal);
     }
     match /resgates_convite/{resgateId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
+      // get de documento ainda inexistente precisa passar (resource == null),
+      // senão a transação de resgate recebe permission-denied.
+      allow get: if isAdmin() || (request.auth != null && (resource == null || resource.data.uid == request.auth.uid));
+      allow list: if isAdmin();
       allow create: if request.auth != null
         && incoming().uid == request.auth.uid
         && resgateId == incoming().codigo + '_' + request.auth.uid;
       allow update, delete: if isAdmin();
+    }
+
+// Assinatura paga na Kiwify aguardando a dona do e-mail entrar no app.
+    // O servidor (sem service account) grava via Firestore REST sem login,
+    // por isso create/update não exigem auth — mas o formato é fechado e
+    // validado. Leitura/exclusão só da dona do e-mail logada ou admin; o
+    // get de documento inexistente passa porque a condição é pelo
+    // token.email, sem depender de resource.
+    function isValidAssinaturaPendente(data, email) {
+      return data.keys().hasOnly(['email', 'nome', 'planoId', 'planoStatus', 'planoCiclo', 'planoMetodo', 'planoValidade', 'kiwifyOrderId', 'updatedAt', 'createdAt']) &&
+             data.email == email &&
+             data.email is string && data.email.size() <= 254 &&
+             data.planoId in ['degustacao', 'mensal', 'anual'] &&
+             data.planoStatus in ['ativo', 'cancelado'] &&
+             data.planoCiclo in ['mensal', 'anual'] &&
+             data.planoMetodo == 'kiwify' &&
+             data.planoValidade is string && data.planoValidade.size() <= 64 &&
+             data.kiwifyOrderId is string && data.kiwifyOrderId.size() <= 128 &&
+             (!('nome' in data) || (data.nome is string && data.nome.size() <= 200)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
+    }
+
+    match /assinaturas_pendentes/{email} {
+      allow get: if isAdmin()
+        || (request.auth != null && request.auth.token.email == email);
+      allow list: if isAdmin();
+      allow create, update: if isValidAssinaturaPendente(incoming(), email);
+      allow delete: if isAdmin()
+        || (request.auth != null && request.auth.token.email == email);
     }
 
     // Registro de uso de IA: leitura só pelo próprio usuário; escrita false (restrita ao backend)

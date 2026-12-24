@@ -3,7 +3,7 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import Stripe from 'stripe';
 import fs from 'fs';
-import { randomBytes } from 'crypto';
+import { randomBytes, timingSafeEqual } from 'crypto';
 import firebaseAppletConfig from './firebase-applet-config.json';
 import {
   CONFIG_PLANOS_PADRAO,
@@ -133,6 +133,77 @@ function dbAdminNomeado() {
   return getAdminFirestore(getAdminApps()[0], FIRESTORE_DATABASE_ID);
 }
 
+const FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID || (firebaseAppletConfig as any).projectId;
+const FIREBASE_API_KEY =
+  process.env.FIREBASE_API_KEY || (firebaseAppletConfig as any).apiKey;
+
+type ValorSimplesFirestore = string | number | boolean | null;
+
+function valorFirestoreRest(valor: ValorSimplesFirestore): Record<string, unknown> {
+  if (valor === null) return { nullValue: null };
+  if (typeof valor === 'string') return { stringValue: valor };
+  if (typeof valor === 'boolean') return { booleanValue: valor };
+  if (Number.isInteger(valor)) return { integerValue: String(valor) };
+  return { doubleValue: valor };
+}
+
+/**
+ * Monta a requisição REST (PATCH com updateMask = merge) que grava a
+ * assinatura pendente no banco nomeado, sem service account: a API key é a
+ * pública do app e quem autoriza é a regra de assinaturas_pendentes
+ * (create/update com formato validado, sem login).
+ */
+export function montarRequisicaoAssinaturaPendente(
+  email: string,
+  dados: Record<string, ValorSimplesFirestore>
+): { url: string; corpo: { fields: Record<string, Record<string, unknown>> } } {
+  const campos = Object.keys(dados);
+  const params = new URLSearchParams({ key: FIREBASE_API_KEY });
+  for (const campo of campos) params.append('updateMask.fieldPaths', campo);
+  const url =
+    `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}` +
+    `/databases/${FIRESTORE_DATABASE_ID}/documents/assinaturas_pendentes/` +
+    `${encodeURIComponent(email)}?${params.toString()}`;
+  const fields: Record<string, Record<string, unknown>> = {};
+  for (const campo of campos) fields[campo] = valorFirestoreRest(dados[campo]);
+  return { url, corpo: { fields } };
+}
+
+async function gravarAssinaturaPendenteRest(
+  email: string,
+  dados: Record<string, ValorSimplesFirestore>
+): Promise<void> {
+  const { url, corpo } = montarRequisicaoAssinaturaPendente(email, dados);
+  const resposta = await fetch(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(corpo)
+  });
+  if (!resposta.ok) {
+    const texto = (await resposta.text().catch(() => '')).slice(0, 300);
+    throw new Error(`Firestore REST respondeu ${resposta.status}: ${texto}`);
+  }
+}
+
+/**
+ * Token do webhook Kiwify (opcional para não travar o lançamento): se
+ * KIWIFY_WEBHOOK_TOKEN estiver definido no Render, a Kiwify precisa chamar
+ * /api/kiwify/webhook?token=... (ou header x-webhook-token) com o mesmo
+ * valor. Sem a variável, aceita e avisa no log — configurar assim que der.
+ */
+function tokenKiwifyValido(req: Request): boolean {
+  const esperado = process.env.KIWIFY_WEBHOOK_TOKEN || '';
+  if (!esperado) {
+    console.warn('⚠️ KIWIFY_WEBHOOK_TOKEN não definido: webhook Kiwify aceito sem token.');
+    return true;
+  }
+  const recebido = String(req.query.token || req.headers['x-webhook-token'] || '');
+  const bufEsperado = Buffer.from(esperado);
+  const bufRecebido = Buffer.from(recebido);
+  return bufEsperado.length === bufRecebido.length && timingSafeEqual(bufEsperado, bufRecebido);
+}
+
 // 1. Rota de Webhook Stripe: requer payload bruto (Buffer) para validar assinatura criptográfica
 // DEVE ser montada antes de express.json() para não corromper o buffer de assinatura
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req: Request, res: Response) => {
@@ -209,6 +280,11 @@ app.get('/api/kiwify/webhook', (_req: Request, res: Response) => {
 
 app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
   try {
+    if (!tokenKiwifyValido(req)) {
+      console.warn('⚠️ Webhook Kiwify recusado: token inválido.');
+      return res.status(401).json({ received: false, erro: 'Token do webhook inválido' });
+    }
+
     const payload = req.body || {};
     const payloadStr = JSON.stringify(payload).toLowerCase();
 
@@ -266,6 +342,32 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
 
     console.log(`📦 Webhook Kiwify recebido: [${eventType || orderStatus}] para ${email || 'sem email'} (Order: ${orderId}, Ref/SRC: ${trackingSrc || 'nenhum'})`);
 
+    // Só pagamento aprovado ativa plano. Cancelado/reembolsado/chargeback
+    // grava pendente 'cancelado'. Qualquer outro status (boleto pendente,
+    // aguardando pagamento etc.) é ignorado SEM gravar — antes, status
+    // desconhecido caía em 'ativo' e liberava acesso antes de pagar.
+    const isAprovado =
+      orderStatus === 'paid' ||
+      orderStatus === 'approved' ||
+      eventType === 'order_approved' ||
+      eventType === 'subscription_renewed' ||
+      eventType === 'approved';
+
+    const isCancelado =
+      orderStatus === 'refunded' ||
+      orderStatus === 'chargedback' ||
+      orderStatus === 'canceled' ||
+      orderStatus === 'cancelled' ||
+      eventType === 'order_refunded' ||
+      eventType === 'order_chargeback' ||
+      eventType === 'subscription_canceled' ||
+      eventType === 'subscription_cancelled';
+
+    if (!isAprovado && !isCancelado) {
+      console.log(`ℹ️ Webhook Kiwify ignorado (status não aprovado nem cancelado): ${eventType || orderStatus || 'sem status'}`);
+      return res.status(200).json({ received: true, ignorado: eventType || orderStatus || 'sem_status' });
+    }
+
     if (!email) {
       console.warn('⚠️ Webhook Kiwify recebido sem e-mail do cliente.');
       return res.status(200).json({ received: true, aviso: 'E-mail do cliente não identificado' });
@@ -300,21 +402,8 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
       diasValidade = 30;
     }
 
-    // Determinar se o pedido foi pago/aprovado ou reembolsado/cancelado
-    const isAprovado = 
-      orderStatus === 'paid' || 
-      orderStatus === 'approved' || 
-      eventType === 'order_approved' || 
-      eventType === 'subscription_renewed' ||
-      eventType === 'approved';
-
-    const isCancelado = 
-      orderStatus === 'refunded' || 
-      orderStatus === 'chargedback' || 
-      eventType === 'order_refunded' || 
-      eventType === 'subscription_canceled';
-
-    const novoStatus = isAprovado ? 'ativo' : isCancelado ? 'cancelado' : 'ativo';
+    const novoStatus = isAprovado ? 'ativo' : 'cancelado';
+    const agoraIso = new Date().toISOString();
     const validadeData = new Date(Date.now() + diasValidade * 24 * 60 * 60 * 1000).toISOString();
 
     const dadosAtualizacao = {
@@ -323,12 +412,23 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
       planoCiclo: ciclo,
       planoMetodo: 'kiwify',
       planoValidade: validadeData,
-      kiwifyOrderId: orderId,
-      updatedAt: new Date().toISOString()
+      kiwifyOrderId: String(orderId),
+      updatedAt: agoraIso
     };
 
-    // 1. Atualizar ou registrar no Firestore
-    if (firebaseAdminInitialized) {
+    // Sem credencial de service account (projeto Starter não deixa gerar),
+    // firebaseAdminInitialized é fingido e gravar pelo Admin SDK falha em
+    // silêncio. Por isso o caminho admin só roda com credencial de verdade;
+    // sem ela, grava assinaturas_pendentes/{email} via Firestore REST e o
+    // app aplica o plano no login/cadastro da dona do e-mail. Se a gravação
+    // falhar, responde 500 para a Kiwify reenviar — nunca 200 fingindo sucesso.
+    // Limitação conhecida: cancelamento via pendente só reflete no próximo
+    // login e o app não aplica pendente cancelada sobre plano vigente; o
+    // acesso atual continua até vencer (ou até o admin ajustar).
+    let via: 'admin' | 'assinatura_pendente' = 'assinatura_pendente';
+    let gravouDireto = false;
+
+    if (firebaseAdminComCredencial) {
       try {
         const dbAdmin = dbAdminNomeado();
         const snapshot = await dbAdmin.collection('usuarios_profissionais').where('email', '==', email).get();
@@ -338,15 +438,8 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
             await docSnapshot.ref.set(dadosAtualizacao, { merge: true });
             console.log(`✅ Assinatura atualizada no Firestore para usuário ${docSnapshot.id} (${email}) -> ${planoId} (${novoStatus})`);
           }
-        } else {
-          // Usuário ainda não cadastrado na plataforma: salvar em assinaturas_pendentes pelo email
-          await dbAdmin.collection('assinaturas_pendentes').doc(email).set({
-            ...dadosAtualizacao,
-            email,
-            nome,
-            createdAt: new Date().toISOString()
-          }, { merge: true });
-          console.log(`📋 Assinatura pendente criada para ${email} (${planoId}). Será vinculada no primeiro login.`);
+          gravouDireto = true;
+          via = 'admin';
         }
 
         // 2. PROCESSAR BÔNUS DO PROGRAMA INDIQUE & GANHE
@@ -398,9 +491,22 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
             console.error('Erro ao processar bônus do programa de indicação:', indErr);
           }
         }
-      } catch (fsErr) {
-        console.error('Erro ao salvar usuário no Firestore via Kiwify:', fsErr);
+      } catch (adminErr) {
+        // Não perde a venda: cai para a pendente via REST abaixo.
+        console.error('Erro no caminho admin do webhook Kiwify, usando pendente via REST:', adminErr);
       }
+    } else if (isAprovado && trackingSrc && trackingSrc !== email) {
+      console.log(`ℹ️ Bônus Indique & Ganhe para ${trackingSrc} fica pendente: sem credencial do servidor para creditar direto.`);
+    }
+
+    if (!gravouDireto) {
+      await gravarAssinaturaPendenteRest(email, {
+        email,
+        nome,
+        ...dadosAtualizacao,
+        createdAt: agoraIso
+      });
+      console.log(`📋 Assinatura pendente gravada para ${email} (${planoId}, ${novoStatus}). Será aplicada no login/cadastro.`);
     }
 
     return res.status(200).json({
@@ -408,7 +514,8 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
       planoId,
       status: novoStatus,
       validade: validadeData,
-      email
+      email,
+      via
     });
   } catch (err: any) {
     console.error('❌ Erro ao processar Webhook Kiwify:', err);
