@@ -48,6 +48,46 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+/**
+ * Assinatura Kiwify pendente (gravada pelo webhook em
+ * assinaturas_pendentes/{email}) só é aplicada se estiver ativa e não
+ * rebaixar um plano vigente melhor: aplica quando a validade pendente é
+ * maior que a atual, ou o plano atual está expirado/cancelado, é gratuito
+ * ou é trial de convite das alunas. Pendente cancelada nunca é aplicada
+ * sobre plano vigente (limitação conhecida do cancelamento sem servidor
+ * com credencial — o acesso continua até vencer).
+ */
+function deveAplicarAssinaturaPendente(perfil: UsuarioProfissional | null, pendente: any): boolean {
+  if (!pendente || pendente.planoStatus !== 'ativo') return false;
+  if (!ehPlanoConfiguravel(String(pendente.planoId || '').toLowerCase())) return false;
+  const validadePendente = pendente.planoValidade ? new Date(pendente.planoValidade).getTime() : NaN;
+  if (!Number.isFinite(validadePendente) || validadePendente <= Date.now()) return false;
+  if (!perfil) return true;
+  if (perfil.planoMetodo === 'convite') return true;
+  if (!perfil.planoId || perfil.planoId === 'gratuito') return true;
+  if (perfil.planoStatus === 'expirado' || perfil.planoStatus === 'cancelado') return true;
+  if (planoExpirado(perfil)) return true;
+  const validadeAtual = perfil.planoValidade ? new Date(perfil.planoValidade).getTime() : NaN;
+  if (!Number.isFinite(validadeAtual)) return false; // vigente sem validade: não rebaixa
+  return validadePendente > validadeAtual;
+}
+
+/** Campos do plano pago; limpa o snapshot do convite para não limitar o plano pago. */
+function camposAssinaturaPendente(pendente: any) {
+  return {
+    planoId: pendente.planoId,
+    planoStatus: 'ativo' as const,
+    planoCiclo: pendente.planoCiclo || 'mensal',
+    planoMetodo: 'kiwify' as const,
+    planoValidade: pendente.planoValidade,
+    campanhaCodigo: null,
+    planoLimitePacientes: null,
+    planoRecursos: null,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [usuarioAtual, setUsuarioAtual] = useState<UsuarioProfissional | null>(() => {
     if (typeof window === 'undefined' || !window.localStorage) return null;
@@ -121,15 +161,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           // Verificar se há uma assinatura Kiwify recém-paga pendente para este e-mail
           let assinaturaPendente: any = null;
+          let pendenteRef: ReturnType<typeof doc> | null = null;
           if (fbUser.email) {
             try {
-              const pendenteRef = doc(db, 'assinaturas_pendentes', fbUser.email.toLowerCase().trim());
+              pendenteRef = doc(db, 'assinaturas_pendentes', fbUser.email.toLowerCase().trim());
               const pendenteSnap = await getDoc(pendenteRef);
               if (pendenteSnap.exists()) {
                 assinaturaPendente = pendenteSnap.data();
-                try {
-                  await deleteDoc(pendenteRef);
-                } catch { }
               }
             } catch { }
           }
@@ -155,17 +193,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   planoMetodo: 'admin_vitalicio'
                 }, { merge: true });
               } catch {}
-            } else if (assinaturaPendente) {
-              data = {
-                ...data,
-                planoId: assinaturaPendente.planoId || data.planoId,
-                planoStatus: assinaturaPendente.planoStatus || 'ativo',
-                planoCiclo: assinaturaPendente.planoCiclo || data.planoCiclo,
-                planoMetodo: 'kiwify',
-                planoValidade: assinaturaPendente.planoValidade || data.planoValidade,
-                updatedAt: new Date().toISOString()
-              };
-              await setDoc(docRef, data, { merge: true });
+            } else if (deveAplicarAssinaturaPendente(data, assinaturaPendente)) {
+              const campos = camposAssinaturaPendente(assinaturaPendente);
+              data = { ...data, ...campos };
+              await setDoc(docRef, campos, { merge: true });
+              // Só apaga a pendente depois de gravar o plano no perfil.
+              if (pendenteRef) {
+                try { await deleteDoc(pendenteRef); } catch { }
+              }
             } else if ((!data.planoId || (data.planoId === 'anual' && data.planoStatus === 'trial')) && !data.planoMetodo) {
               // Converte cadastros legados com plano anual automático para o modo gratuito
               data = {
@@ -197,16 +232,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               clinica: 'Consultório Clínico Particular',
               nomeDoEspaco: 'Consultório Clínico Particular',
               fotoUrl: fbUser.photoURL || undefined,
-              planoId: ehAdmin ? 'master' : (assinaturaPendente?.planoId || 'gratuito'),
-              planoStatus: ehAdmin ? 'ativo' : (assinaturaPendente?.planoStatus || 'trial'),
-              planoCiclo: ehAdmin ? 'anual' : (assinaturaPendente?.planoCiclo || 'mensal'),
+              planoId: ehAdmin ? 'master' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? assinaturaPendente.planoId : 'gratuito'),
+              planoStatus: ehAdmin ? 'ativo' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? 'ativo' : 'trial'),
+              planoCiclo: ehAdmin ? 'anual' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? (assinaturaPendente.planoCiclo || 'mensal') : 'mensal'),
               planoIniciadoEm: agora.toISOString(),
-              planoValidade: ehAdmin ? undefined : (assinaturaPendente?.planoValidade || undefined),
-              planoMetodo: ehAdmin ? 'admin_vitalicio' : (assinaturaPendente ? 'kiwify' : undefined),
+              planoValidade: ehAdmin ? undefined : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? assinaturaPendente.planoValidade : undefined),
+              planoMetodo: ehAdmin ? 'admin_vitalicio' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? 'kiwify' : undefined),
               createdAt: agora.toISOString(),
               updatedAt: agora.toISOString()
             };
             await setDoc(docRef, novoPerfil);
+            if (pendenteRef && deveAplicarAssinaturaPendente(null, assinaturaPendente)) {
+              try { await deleteDoc(pendenteRef); } catch { }
+            }
             salvarUsuarioLocal(await aplicarExpiracao(novoPerfil));
           }
         } catch (err) {
@@ -366,14 +404,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Verificar se há uma assinatura Kiwify recém-paga pendente para este e-mail
       let assinaturaPendente: any = null;
+      const pendenteRef = doc(db, 'assinaturas_pendentes', emailLimpo);
       try {
-        const pendenteRef = doc(db, 'assinaturas_pendentes', emailLimpo);
         const pendenteSnap = await getDoc(pendenteRef);
         if (pendenteSnap.exists()) {
           assinaturaPendente = pendenteSnap.data();
-          try {
-            await deleteDoc(pendenteRef);
-          } catch {}
         }
       } catch {}
 
@@ -388,12 +423,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clinica: dados.clinica?.trim() || 'Consultório Clínico',
         nomeDoEspaco: dados.clinica?.trim() || 'Consultório Clínico',
         telefone: dados.telefone?.trim() || '',
-        planoId: ehAdmin ? 'master' : (assinaturaPendente?.planoId || 'gratuito'),
-        planoStatus: ehAdmin ? 'ativo' : (assinaturaPendente?.planoStatus || 'trial'),
-        planoCiclo: ehAdmin ? 'anual' : (assinaturaPendente?.planoCiclo || 'mensal'),
+        planoId: ehAdmin ? 'master' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? assinaturaPendente.planoId : 'gratuito'),
+        planoStatus: ehAdmin ? 'ativo' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? 'ativo' : 'trial'),
+        planoCiclo: ehAdmin ? 'anual' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? (assinaturaPendente.planoCiclo || 'mensal') : 'mensal'),
         planoIniciadoEm: agora.toISOString(),
-        planoValidade: ehAdmin ? undefined : (assinaturaPendente?.planoValidade || undefined),
-        planoMetodo: ehAdmin ? 'admin_vitalicio' : (assinaturaPendente ? 'kiwify' : undefined),
+        planoValidade: ehAdmin ? undefined : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? assinaturaPendente.planoValidade : undefined),
+        planoMetodo: ehAdmin ? 'admin_vitalicio' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? 'kiwify' : undefined),
         createdAt: agora.toISOString(),
         updatedAt: agora.toISOString()
       };
@@ -402,6 +437,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const docRef = doc(db, 'usuarios_profissionais', fbUser.uid);
         await setDoc(docRef, novoPerfil);
+        if (deveAplicarAssinaturaPendente(null, assinaturaPendente)) {
+          try { await deleteDoc(pendenteRef); } catch {}
+        }
       } catch (firestoreErr) {
         console.warn('Aviso ao sincronizar perfil cadastrado no Firestore:', firestoreErr);
       }
