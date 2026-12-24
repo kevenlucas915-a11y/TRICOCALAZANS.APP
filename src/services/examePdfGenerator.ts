@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { CartaEncaminhamentoParams, ExameLaboratorial, ItemExame } from '../types/exames';
 import { UsuarioProfissional } from '../types/usuario';
+import { carregarLogoClinica, desenharLogoClinica } from './logoClinicaService';
 
 const AVISO_FIXO_MEDICO = 
   "A situação compara o valor com a faixa de referência do próprio laboratório e não substitui avaliação médica.";
@@ -8,7 +9,7 @@ const AVISO_FIXO_MEDICO =
 /**
  * Gera e faz download da Carta de Encaminhamento em PDF (A4)
  */
-export function gerarCartaEncaminhamentoPdf(params: CartaEncaminhamentoParams): void {
+export async function gerarCartaEncaminhamentoPdf(params: CartaEncaminhamentoParams): Promise<void> {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -21,20 +22,30 @@ export function gerarCartaEncaminhamentoPdf(params: CartaEncaminhamentoParams): 
   const contentWidth = pageWidth - (marginX * 2);
   let currentY = 20;
 
-  // Cabeçalho Institucional
+  // Cabeçalho Institucional (com a logo da clínica salva na conta)
+  const logo = await carregarLogoClinica(params.profissional);
   doc.setFillColor(15, 118, 110); // Teal 700
   doc.rect(marginX, currentY, contentWidth, 22, 'F');
+
+  let textOffsetX = 6;
+  if (logo) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(marginX + 2.5, currentY + 1.5, 26, 19, 2, 2, 'F');
+    if (desenharLogoClinica(doc, logo, marginX + 3.5, currentY + 1.5, 24, 19)) {
+      textOffsetX = 32;
+    }
+  }
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text('CARTA DE ENCAMINHAMENTO CLÍNICO', marginX + 6, currentY + 9);
+  doc.text('CARTA DE ENCAMINHAMENTO CLÍNICO', marginX + textOffsetX, currentY + 9);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.text(
     `Destinatário: Especialista em ${params.destinatarioTipo === 'Médico(a)' ? 'Medicina / Especialidades' : 'Nutrição Clínica'}`,
-    marginX + 6,
+    marginX + textOffsetX,
     currentY + 16
   );
 
@@ -220,11 +231,11 @@ export function gerarCartaEncaminhamentoPdf(params: CartaEncaminhamentoParams): 
 /**
  * Baixa a tabela completa do exame com todas as categorias e o aviso obrigatório
  */
-export function gerarTabelaExamePdf(
+export async function gerarTabelaExamePdf(
   exame: ExameLaboratorial,
   pacienteNome: string,
   profissional?: UsuarioProfissional | null
-): void {
+): Promise<void> {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -237,17 +248,28 @@ export function gerarTabelaExamePdf(
   const contentWidth = pageWidth - (marginX * 2);
   let currentY = 20;
 
-  // Cabeçalho
+  // Cabeçalho (com a logo da clínica salva na conta)
+  const logo = await carregarLogoClinica(profissional);
   doc.setFillColor(15, 118, 110);
   doc.rect(marginX, currentY, contentWidth, 20, 'F');
+
+  let textOffsetX = 6;
+  if (logo) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(marginX + 2.5, currentY + 0.5, 26, 19, 2, 2, 'F');
+    if (desenharLogoClinica(doc, logo, marginX + 3.5, currentY + 0.5, 24, 19)) {
+      textOffsetX = 32;
+    }
+  }
+
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.text('TABELA DE EXAMES LABORATORIAIS', marginX + 6, currentY + 8);
+  doc.text('TABELA DE EXAMES LABORATORIAIS', marginX + textOffsetX, currentY + 8);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.text(`Paciente: ${pacienteNome}  •  Data da Coleta: ${new Date(exame.data).toLocaleDateString('pt-BR')}  •  Laboratório: ${exame.laboratorio || 'Não informado'}`, marginX + 6, currentY + 15);
+  doc.text(`Paciente: ${pacienteNome}  •  Data da Coleta: ${new Date(exame.data).toLocaleDateString('pt-BR')}  •  Laboratório: ${exame.laboratorio || 'Não informado'}`, marginX + textOffsetX, currentY + 15);
 
   currentY += 26;
 

@@ -70,6 +70,11 @@ import {
   baixarPdfTodasRespostas,
   compartilharPdfTodasRespostas
 } from '../services/anamnesePdfGenerator';
+import {
+  salvarLogoClinica,
+  excluirLogoClinica,
+  obterLogoLegadaLocal
+} from '../services/logoClinicaService';
 
 interface AnamneseViewProps {
   pacientePreSelecionado?: Paciente | null;
@@ -90,7 +95,7 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
   onAvancarParaTricoscopia,
   onEncaminharParaRelatorioPaciente
 }) => {
-  const { usuarioAtual } = useAuth();
+  const { usuarioAtual, atualizarPerfil } = useAuth();
 
   // Estados principais de navegação
   const [abaAtiva, setAbaAtiva] = useState<AbaAtiva>(pacientePreSelecionado ? 'preencher' : 'modelos');
@@ -131,14 +136,9 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
   // Alerta de Limite do Plano Starter
   const [modalLimitePlano, setModalLimitePlano] = useState(false);
 
-  // Logo em PNG para inclusão no cabeçalho dos Documentos em PDF
-  const [logoPngUrl, setLogoPngUrl] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem('tricoview_logo_png');
-    } catch {
-      return null;
-    }
-  });
+  // Logo da clínica: fonte única é a conta (Meu Perfil); aqui só reflete.
+  const logoPngUrl = usuarioAtual?.logoClinicaUrl || null;
+  const [logoLegada, setLogoLegada] = useState<string | null>(() => obterLogoLegadaLocal());
   const [modalLogoAberto, setModalLogoAberto] = useState(false);
   const [carregandoLogo, setCarregandoLogo] = useState(false);
 
@@ -147,71 +147,63 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
   useBackHandler(modalLogoAberto, () => setModalLogoAberto(false), 'anamneseModalLogo');
   useBackHandler(modalLimitePlano, () => setModalLimitePlano(false), 'anamneseModalLimitePlano');
 
-  const handleUploadLogoPng = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!file.type.includes('png') && !file.name.toLowerCase().endsWith('.png')) {
-      mostrarNotificacao('Por favor, selecione uma imagem no formato PNG (com ou sem fundo transparente).', 'erro');
-      return;
-    }
+  const handleUploadLogoPng = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const arquivo = e.target.files?.[0];
+    e.target.value = '';
+    if (!arquivo || !usuarioAtual) return;
 
     setCarregandoLogo(true);
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const dataUrl = ev.target?.result as string;
-      if (dataUrl) {
-        // Redimensionar suavemente mantendo transparência se passar de 450px
-        const img = new Image();
-        img.onload = () => {
-          const maxDim = 450;
-          let w = img.width;
-          let h = img.height;
-          if (w > maxDim || h > maxDim) {
-            if (w > h) {
-              h = Math.round((h * maxDim) / w);
-              w = maxDim;
-            } else {
-              w = Math.round((w * maxDim) / h);
-              h = maxDim;
-            }
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.clearRect(0, 0, w, h);
-            ctx.drawImage(img, 0, 0, w, h);
-            const pngReduzido = canvas.toDataURL('image/png');
-            setLogoPngUrl(pngReduzido);
-            try {
-              localStorage.setItem('tricoview_logo_png', pngReduzido);
-            } catch {}
-            mostrarNotificacao('Logo em PNG salva para inserção em todos os laudos e PDFs!');
-          }
-          setCarregandoLogo(false);
-        };
-        img.onerror = () => {
-          setLogoPngUrl(dataUrl);
-          try {
-            localStorage.setItem('tricoview_logo_png', dataUrl);
-          } catch {}
-          mostrarNotificacao('Logo em PNG salva para inserção nos PDFs!');
-          setCarregandoLogo(false);
-        };
-        img.src = dataUrl;
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      await salvarLogoClinica({ uid: usuarioAtual.uid, arquivo, atualizarPerfil });
+      setLogoLegada(null);
+      mostrarNotificacao('Logo da clínica salva na sua conta e ativa em todos os PDFs!');
+    } catch (err) {
+      mostrarNotificacao(
+        err instanceof Error ? err.message : 'Não foi possível salvar a logo. Tente novamente.',
+        'erro'
+      );
+    } finally {
+      setCarregandoLogo(false);
+    }
   };
 
-  const handleRemoverLogoPng = () => {
-    setLogoPngUrl(null);
+  const handleMigrarLogoLegada = async () => {
+    if (!logoLegada || !usuarioAtual) return;
+    setCarregandoLogo(true);
     try {
-      localStorage.removeItem('tricoview_logo_png');
-    } catch {}
-    mostrarNotificacao('Logo removida dos documentos PDF.');
+      await salvarLogoClinica({ uid: usuarioAtual.uid, dataUrlLegada: logoLegada, atualizarPerfil });
+      setLogoLegada(null);
+      mostrarNotificacao('Logo salva na sua conta e ativa em todos os PDFs!');
+    } catch (err) {
+      mostrarNotificacao(
+        err instanceof Error ? err.message : 'Não foi possível salvar a logo na conta.',
+        'erro'
+      );
+    } finally {
+      setCarregandoLogo(false);
+    }
+  };
+
+  const handleRemoverLogoPng = async () => {
+    if (!usuarioAtual) return;
+    if (!window.confirm('Excluir a logo da clínica? Os próximos PDFs sairão sem logo.')) return;
+    setCarregandoLogo(true);
+    try {
+      await excluirLogoClinica({
+        uid: usuarioAtual.uid,
+        logoClinicaPath: usuarioAtual.logoClinicaPath,
+        atualizarPerfil
+      });
+      setLogoLegada(null);
+      mostrarNotificacao('Logo da clínica excluída.');
+    } catch (err) {
+      mostrarNotificacao(
+        err instanceof Error ? err.message : 'Não foi possível excluir a logo.',
+        'erro'
+      );
+    } finally {
+      setCarregandoLogo(false);
+    }
   };
 
   // Modal para visualização de resposta já salva
@@ -625,10 +617,9 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
       setRespostas(prev => [novaResposta, ...prev]);
 
       if (baixarPdfAoFinal) {
-        baixarPdfRespostaAnamnese({
+        await baixarPdfRespostaAnamnese({
           resposta: novaResposta,
           profissional: usuarioAtual,
-          logoPngUrl: logoPngUrl || undefined
         });
         mostrarNotificacao(`Anamnese salva e laudo em PDF baixado com sucesso!`);
       } else {
@@ -1690,10 +1681,10 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                     ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border-teal-300 dark:border-teal-700/80 hover:bg-teal-100'
                     : 'glass-button text-slate-600 dark:text-slate-300 hover:text-teal-700'
                 }`}
-                title="Configurar Logo em PNG para estampar no cabeçalho do PDF"
+                title="Logo da clínica salva na conta, estampada no cabeçalho dos PDFs"
               >
                 <ImageIcon className="w-3.5 h-3.5 text-teal-600" />
-                <span>{logoPngUrl ? 'Logo PNG Ativa' : 'Inserir Logo (PNG)'}</span>
+                <span>{logoPngUrl ? 'Logo da Clínica Ativa' : 'Inserir Logo da Clínica'}</span>
               </button>
 
               {/* Botão Salvar Todas em PDF */}
@@ -1701,13 +1692,12 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                 <>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       try {
-                        baixarPdfTodasRespostas({
+                        await baixarPdfTodasRespostas({
                           respostas: respostasFiltradas,
                           pacienteNome: buscaResposta ? `Filtro: ${buscaResposta}` : undefined,
-                          profissional: usuarioAtual,
-                          logoPngUrl: logoPngUrl || undefined
+                          profissional: usuarioAtual
                         });
                         mostrarNotificacao(`Dossiê consolidado com ${respostasFiltradas.length} anamneses gerado com sucesso!`);
                       } catch (err) {
@@ -1724,12 +1714,11 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      compartilharPdfTodasRespostas({
+                      void compartilharPdfTodasRespostas({
                         respostas: respostasFiltradas,
                         pacienteNome: buscaResposta ? `Filtro: ${buscaResposta}` : undefined,
-                        profissional: usuarioAtual,
-                        logoPngUrl: logoPngUrl || undefined
-                      });
+                        profissional: usuarioAtual
+                      }).catch(() => mostrarNotificacao('Erro ao compartilhar o dossiê em PDF.', 'erro'));
                     }}
                     className="p-2 rounded-xl glass-button text-slate-600 dark:text-slate-300 hover:text-teal-700"
                     title="Compartilhar Dossiê com todas as anamneses"
@@ -1812,16 +1801,15 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                               {isFicha ? (
                                 <>
                                   <button
-                                    onClick={() => {
+                                    onClick={async () => {
                                       try {
                                         const fData = JSON.parse(resposta.dadosFichaJson || '{}');
                                         const sess = resposta.sessoesJson ? JSON.parse(resposta.sessoesJson) : [];
-                                        baixarPdfFicha({
+                                        await baixarPdfFicha({
                                           ficha: fData,
                                           profissional: usuarioAtual,
                                           dataAtendimento: resposta.dataPreenchimento,
                                           sessoes: sess,
-                                          logoPngUrl: logoPngUrl || undefined
                                         });
                                       } catch (e) {
                                         mostrarNotificacao('Erro ao gerar PDF da ficha.', 'erro');
@@ -1833,16 +1821,15 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
                                   <button
-                                    onClick={() => {
+                                    onClick={async () => {
                                       try {
                                         const fData = JSON.parse(resposta.dadosFichaJson || '{}');
                                         const sess = resposta.sessoesJson ? JSON.parse(resposta.sessoesJson) : [];
-                                        compartilharPdfFicha({
+                                        await compartilharPdfFicha({
                                           ficha: fData,
                                           profissional: usuarioAtual,
                                           dataAtendimento: resposta.dataPreenchimento,
                                           sessoes: sess,
-                                          logoPngUrl: logoPngUrl || undefined
                                         });
                                       } catch {
                                         mostrarNotificacao('Erro ao compartilhar PDF.', 'erro');
@@ -1857,12 +1844,11 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                               ) : (
                                 <>
                                   <button
-                                    onClick={() => {
+                                    onClick={async () => {
                                       try {
-                                        baixarPdfRespostaAnamnese({
+                                        await baixarPdfRespostaAnamnese({
                                           resposta,
                                           profissional: usuarioAtual,
-                                          logoPngUrl: logoPngUrl || undefined
                                         });
                                       } catch {
                                         mostrarNotificacao('Erro ao gerar PDF da anamnese.', 'erro');
@@ -1874,12 +1860,11 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
                                   <button
-                                    onClick={() => {
+                                    onClick={async () => {
                                       try {
-                                        compartilharPdfRespostaAnamnese({
+                                        await compartilharPdfRespostaAnamnese({
                                           resposta,
                                           profissional: usuarioAtual,
-                                          logoPngUrl: logoPngUrl || undefined
                                         });
                                       } catch {
                                         mostrarNotificacao('Erro ao compartilhar PDF.', 'erro');
@@ -2015,13 +2000,12 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => baixarPdfFicha({
+                        onClick={() => { void baixarPdfFicha({
                           ficha: fData,
                           profissional: usuarioAtual,
                           dataAtendimento: respostaVisualizacao.dataPreenchimento,
                           sessoes: sessoesList,
-                          logoPngUrl: logoPngUrl || undefined
-                        })}
+                        }).catch(() => mostrarNotificacao('Erro ao gerar PDF da ficha.', 'erro')); }}
                         className="px-3.5 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs"
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -2030,13 +2014,12 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => compartilharPdfFicha({
+                        onClick={() => { void compartilharPdfFicha({
                           ficha: fData,
                           profissional: usuarioAtual,
                           dataAtendimento: respostaVisualizacao.dataPreenchimento,
                           sessoes: sessoesList,
-                          logoPngUrl: logoPngUrl || undefined
-                        })}
+                        }).catch(() => mostrarNotificacao('Erro ao compartilhar PDF.', 'erro')); }}
                         className="px-3 py-1.5 rounded-xl border border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-300 hover:bg-teal-100/50 text-xs font-bold flex items-center gap-1.5 transition-colors"
                       >
                         <Share2 className="w-3.5 h-3.5" />
@@ -2317,11 +2300,10 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => baixarPdfRespostaAnamnese({
+                      onClick={() => { void baixarPdfRespostaAnamnese({
                         resposta: respostaVisualizacao,
                         profissional: usuarioAtual,
-                        logoPngUrl: logoPngUrl || undefined
-                      })}
+                      }).catch(() => mostrarNotificacao('Erro ao gerar PDF da anamnese.', 'erro')); }}
                       className="px-3.5 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -2330,11 +2312,10 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => compartilharPdfRespostaAnamnese({
+                      onClick={() => { void compartilharPdfRespostaAnamnese({
                         resposta: respostaVisualizacao,
                         profissional: usuarioAtual,
-                        logoPngUrl: logoPngUrl || undefined
-                      })}
+                      }).catch(() => mostrarNotificacao('Erro ao compartilhar PDF.', 'erro')); }}
                       className="px-3 py-1.5 rounded-xl border border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-300 hover:bg-teal-100/50 text-xs font-bold flex items-center gap-1.5 transition-colors"
                     >
                       <Share2 className="w-3.5 h-3.5" />
@@ -2664,7 +2645,7 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                 </span>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1 flex items-center gap-2">
                   <ImageIcon className="w-4 h-4 text-teal-600" />
-                  <span>Logo em PNG no Documento</span>
+                  <span>Logo da Clínica no Documento</span>
                 </h3>
               </div>
               <button
@@ -2678,19 +2659,19 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
 
             <div className="space-y-4">
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Insira a logo da sua clínica ou consultório para estampar no cabeçalho de todas as fichas e laudos em PDF gerados pelo sistema. Recomendamos o formato <strong>PNG com fundo transparente</strong>.
+                A logo fica salva na sua conta (também dá para gerenciar em Meu Perfil) e é estampada no cabeçalho de todos os PDFs. Recomendamos <strong>PNG com fundo transparente</strong>; aceita PNG, JPG ou WebP de até 5 MB.
               </p>
 
               {/* Pré-visualização da Logo Atual */}
               {logoPngUrl ? (
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-teal-200 dark:border-teal-900/60 space-y-3 text-center">
                   <span className="text-[10px] uppercase font-bold text-teal-700 dark:text-teal-400 tracking-wider block">
-                    Logo Atual Ativa no PDF
+                    Logo da Conta Ativa nos PDFs
                   </span>
                   <div className="w-36 h-24 mx-auto rounded-xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 p-2 flex items-center justify-center shadow-xs">
                     <img
                       src={logoPngUrl}
-                      alt="Logo em PNG"
+                      alt="Logo da clínica"
                       className="max-h-full max-w-full object-contain"
                     />
                   </div>
@@ -2698,6 +2679,7 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                     <button
                       type="button"
                       onClick={handleRemoverLogoPng}
+                      disabled={carregandoLogo}
                       className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950 text-xs font-semibold flex items-center gap-1.5 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -2705,11 +2687,28 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                     </button>
                   </div>
                 </div>
+              ) : logoLegada ? (
+                <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 space-y-3 text-center">
+                  <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                    Logo encontrada só neste aparelho. Salve na conta para usar em qualquer dispositivo.
+                  </p>
+                  <div className="w-36 h-24 mx-auto rounded-xl bg-white border border-dashed border-slate-300 p-2 flex items-center justify-center">
+                    <img src={logoLegada} alt="Logo encontrada neste aparelho" className="max-h-full max-w-full object-contain" />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleMigrarLogoLegada}
+                    disabled={carregandoLogo}
+                    className="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-50"
+                  >
+                    {carregandoLogo ? 'Salvando...' : 'Salvar esta logo na conta'}
+                  </button>
+                </div>
               ) : (
                 <div className="p-6 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-dashed border-slate-300 dark:border-slate-800 text-center space-y-2">
                   <ImageIcon className="w-10 h-10 text-slate-400 mx-auto" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Nenhuma logo PNG configurada
+                    Nenhuma logo da clínica cadastrada
                   </p>
                   <p className="text-[11px] text-slate-400">
                     Os laudos usarão o cabeçalho textual padrão com os dados cadastrados no seu perfil.
@@ -2720,11 +2719,11 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
               {/* Input para carregar arquivo PNG */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-                  Selecionar arquivo PNG do dispositivo:
+                  Selecionar arquivo da logo (PNG, JPG ou WebP):
                 </label>
                 <input
                   type="file"
-                  accept=".png,image/png"
+                  accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
                   onChange={handleUploadLogoPng}
                   disabled={carregandoLogo}
                   className="w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-teal-50 dark:file:bg-teal-950 file:text-teal-700 dark:file:text-teal-300 hover:file:bg-teal-100 cursor-pointer"

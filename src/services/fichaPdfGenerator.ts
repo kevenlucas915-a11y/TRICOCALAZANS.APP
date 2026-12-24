@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { FichaAvaliacaoCapilarData, SessaoEvolucaoFicha } from '../types/anamnese';
 import { UsuarioProfissional } from '../types/usuario';
+import { carregarLogoClinica, desenharLogoClinica, LogoClinicaCarregada } from './logoClinicaService';
 
 export interface FichaPdfOptions {
   ficha: FichaAvaliacaoCapilarData;
@@ -19,24 +20,6 @@ function normalizarNomeArquivo(nome: string): string {
     .replace(/^_|_$/g, '') || 'Paciente';
 }
 
-function obterLogo(optionsLogo?: string, profissional?: UsuarioProfissional | null): string | null {
-  if (optionsLogo && (optionsLogo.startsWith('data:image') || optionsLogo.startsWith('http'))) {
-    return optionsLogo;
-  }
-  try {
-    const salvoLocal = localStorage.getItem('tricoview_logo_png');
-    if (salvoLocal && (salvoLocal.startsWith('data:image') || salvoLocal.startsWith('http'))) {
-      return salvoLocal;
-    }
-  } catch {}
-
-  const profLogo = (profissional as any)?.logoUrl || profissional?.fotoUrl;
-  if (profLogo && (profLogo.startsWith('data:image') || profLogo.startsWith('http'))) {
-    return profLogo;
-  }
-  return null;
-}
-
 function formatarSimNao(item?: { sim: boolean; qual?: string } | boolean): string {
   if (typeof item === 'boolean') {
     return item ? 'Sim' : 'Não';
@@ -48,7 +31,7 @@ function formatarSimNao(item?: { sim: boolean; qual?: string } | boolean): strin
 /**
  * Gera a instância do documento jsPDF com todo o layout da Ficha de Avaliação Capilar
  */
-export function gerarDocumentoPdf(options: FichaPdfOptions): jsPDF {
+export async function gerarDocumentoPdf(options: FichaPdfOptions): Promise<jsPDF> {
   const { ficha, profissional, dataAtendimento, sessoes = [] } = options;
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -63,6 +46,7 @@ export function gerarDocumentoPdf(options: FichaPdfOptions): jsPDF {
   const bottomLimit = 270;
 
   let currentY = 14;
+  const logo = await carregarLogoClinica(profissional, options.logoPngUrl);
 
   const dataAtualFormatada = dataAtendimento 
     ? new Date(dataAtendimento).toLocaleDateString('pt-BR') 
@@ -81,20 +65,12 @@ export function gerarDocumentoPdf(options: FichaPdfOptions): jsPDF {
       doc.setDrawColor(203, 213, 225);
       doc.roundedRect(marginX, 8, contentWidth, 24, 3, 3, 'S');
 
-      // Logo da Clínica / Documento (PNG suportado)
-      const logoSrc = obterLogo(options.logoPngUrl, profissional);
-      const temLogo = Boolean(
-        logoSrc && (logoSrc.startsWith('data:image') || logoSrc.startsWith('http'))
-      );
-      const textOffsetX = temLogo ? 26 : 5;
+      // Logo da clínica salva na conta, sem distorcer a proporção
+      const temLogo = Boolean(logo);
+      const textOffsetX = temLogo ? 28 : 5;
 
-      if (temLogo && logoSrc) {
-        try {
-          const formato = (logoSrc.startsWith('data:image/png') || logoSrc.toLowerCase().includes('.png')) ? 'PNG' : 'JPEG';
-          doc.addImage(logoSrc, formato, marginX + 3.5, 9.5, 19, 19, undefined, 'FAST');
-        } catch (e) {
-          console.warn('Erro ao inserir logo no PDF:', e);
-        }
+      if (temLogo) {
+        desenharLogoClinica(doc, logo, marginX + 1.5, 10.5, 24, 19);
       }
 
       // Título
@@ -564,8 +540,8 @@ export function gerarDocumentoPdf(options: FichaPdfOptions): jsPDF {
 /**
  * Faz o download do arquivo PDF no dispositivo do usuário
  */
-export function baixarPdfFicha(options: FichaPdfOptions): void {
-  const doc = gerarDocumentoPdf(options);
+export async function baixarPdfFicha(options: FichaPdfOptions): Promise<void> {
+  const doc = await gerarDocumentoPdf(options);
   const nomeClienteLimpo = normalizarNomeArquivo(options.ficha.nomeCliente || 'Cliente');
   const dataHojeIso = new Date().toISOString().split('T')[0];
   const nomeArquivo = `Ficha-Avaliacao_${nomeClienteLimpo}_${dataHojeIso}.pdf`;
@@ -577,7 +553,7 @@ export function baixarPdfFicha(options: FichaPdfOptions): void {
  * ou realiza o download automático caso não seja suportada.
  */
 export async function compartilharPdfFicha(options: FichaPdfOptions): Promise<boolean> {
-  const doc = gerarDocumentoPdf(options);
+  const doc = await gerarDocumentoPdf(options);
   const nomeClienteLimpo = normalizarNomeArquivo(options.ficha.nomeCliente || 'Cliente');
   const dataHojeIso = new Date().toISOString().split('T')[0];
   const nomeArquivo = `Ficha-Avaliacao_${nomeClienteLimpo}_${dataHojeIso}.pdf`;

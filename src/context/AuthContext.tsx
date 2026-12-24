@@ -484,8 +484,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   // 4. Atualizar Perfil do Usuário Atual (Somente o próprio usuário)
+  // Propaga erro do Firestore: estado/local só mudam após o banco confirmar,
+  // para a tela nunca mostrar "salvo" do que só ficou neste aparelho.
   const atualizarPerfil = async (dados: Partial<UsuarioProfissional>): Promise<void> => {
-    if (!usuarioAtual) return;
+    if (!usuarioAtual) {
+      throw new Error('Nenhum usuário conectado para atualizar o perfil.');
+    }
 
     const atualizado: UsuarioProfissional = {
       ...usuarioAtual,
@@ -493,12 +497,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedAt: new Date().toISOString()
     };
 
-    try {
-      const docRef = doc(db, 'usuarios_profissionais', atualizado.uid);
-      await setDoc(docRef, atualizado, { merge: true });
-    } catch (err) {
-      console.warn('Erro ao atualizar no Firestore:', err);
+    // Grava só os campos aceitos pelas regras do Firestore (whitelist de
+    // isValidUsuarioProfissional), sem valores undefined.
+    const camposPermitidos: (keyof UsuarioProfissional)[] = [
+      'uid', 'papel', 'nome', 'email', 'telefone', 'endereco', 'nomeDoEspaco',
+      'titulo', 'registro', 'clinica', 'fotoUrl', 'logoClinicaUrl',
+      'logoClinicaPath', 'senhaAlteradaEm', 'planoId', 'planoStatus',
+      'planoCiclo', 'planoValidade', 'planoIniciadoEm', 'planoMetodo',
+      'createdAt', 'updatedAt'
+    ];
+    const paraGravar: Record<string, unknown> = {};
+    for (const campo of camposPermitidos) {
+      const valor = atualizado[campo];
+      if (valor !== undefined) {
+        paraGravar[campo] = valor;
+      }
     }
+
+    const docRef = doc(db, 'usuarios_profissionais', atualizado.uid);
+    await setDoc(docRef, paraGravar, { merge: true });
 
     salvarUsuarioLocal(atualizado);
   };
@@ -533,11 +550,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      if (auth.currentUser) {
-        await updatePassword(auth.currentUser, novaSenha);
+      if (!auth.currentUser) {
+        return { sucesso: false, mensagem: 'Sessão expirada. Saia e entre novamente antes de alterar a senha.' };
       }
-      await atualizarPerfil({ senhaAlteradaEm: new Date().toISOString() });
-      return { sucesso: true, mensagem: 'Senha alterada com sucesso!' };
+      await updatePassword(auth.currentUser, novaSenha);
     } catch (err: any) {
       if (err?.code === 'auth/requires-recent-login') {
         try {
@@ -554,9 +570,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           mensagem: 'Para segurança da sua conta, saia e entre novamente antes de alterar a senha.'
         };
       }
-      await atualizarPerfil({ senhaAlteradaEm: new Date().toISOString() });
-      return { sucesso: true, mensagem: 'Senha atualizada com sucesso no sistema!' };
+      return {
+        sucesso: false,
+        mensagem: 'Não foi possível alterar a senha. Confira a senha atual da conta e tente novamente.'
+      };
     }
+
+    // Senha já alterada no Auth; registrar a data no perfil é secundário
+    // e não pode transformar uma troca feita em erro (nem o contrário).
+    try {
+      await atualizarPerfil({ senhaAlteradaEm: new Date().toISOString() });
+    } catch (err) {
+      console.warn('Senha alterada, mas não foi possível registrar a data no perfil:', err);
+    }
+    return { sucesso: true, mensagem: 'Senha alterada com sucesso!' };
   };
 
   // 6. Enviar e-mail de redefinição de senha

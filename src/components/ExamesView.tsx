@@ -732,7 +732,7 @@ export const ExamesView: React.FC<ExamesViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => gerarTabelaExamePdf(exameAtivo, paciente.nome, usuarioAtual)}
+                  onClick={() => { void gerarTabelaExamePdf(exameAtivo, paciente.nome, usuarioAtual).catch(() => alert('Erro ao gerar a tabela de exames em PDF.')); }}
                   className="px-3 py-1.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition-colors"
                   title="Baixar tabela completa em PDF com todas as referências"
                 >
@@ -1424,8 +1424,9 @@ export const ExamesView: React.FC<ExamesViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  gerarCartaEncaminhamentoPdf({
+                onClick={async () => {
+                  try {
+                    await gerarCartaEncaminhamentoPdf({
                     pacienteNome: paciente.nome,
                     pacienteGenero: paciente.genero,
                     queixaCapilar: paciente.queixaPrincipal,
@@ -1437,9 +1438,13 @@ export const ExamesView: React.FC<ExamesViewProps> = ({
                     profissionalNome: usuarioAtual?.nome || 'Especialista em Tricologia',
                     profissionalTitulo: usuarioAtual?.titulo,
                     profissionalRegistro: usuarioAtual?.registro,
-                    profissionalClinica: usuarioAtual?.clinica
-                  });
-                  setModalCartaAberto(false);
+                    profissionalClinica: usuarioAtual?.nomeDoEspaco || usuarioAtual?.clinica,
+                    profissional: usuarioAtual
+                    });
+                    setModalCartaAberto(false);
+                  } catch {
+                    alert('Erro ao gerar a carta de encaminhamento em PDF.');
+                  }
                 }}
                 className="px-5 py-2.5 rounded-2xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center gap-2 shadow-md"
               >

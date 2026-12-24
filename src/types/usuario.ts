@@ -14,6 +14,8 @@ export interface UsuarioProfissional {
   registro?: string; // ex: 'CRBM 12345', 'CRM 67890'
   clinica?: string; // Mantido para compatibilidade, sincronizado com nomeDoEspaco
   fotoUrl?: string;
+  logoClinicaUrl?: string | null; // Logo da clínica (Storage), usada em todos os PDFs
+  logoClinicaPath?: string | null; // Caminho no Storage: clinicas/{uid}/logo.png
   createdAt: string;
   updatedAt: string;
   senhaAlteradaEm?: string;

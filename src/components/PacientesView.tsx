@@ -1576,11 +1576,11 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   onAbrirNovaConsulta={handleAbrirNovaConsulta}
                   onAtualizarProtocolos={(novos) => setProtocolosPaciente(novos)}
                   onVisualizarFoto={(foto) => setModalFotoAmpliada(foto)}
-                  onBaixarPdfFicha={(f) => {
+                  onBaixarPdfFicha={async (f) => {
                     try {
                       const sessoesList = f.sessoesJson ? JSON.parse(f.sessoesJson) : [];
                       const fData = JSON.parse(f.dadosFichaJson || '{}');
-                      baixarPdfFicha({
+                      await baixarPdfFicha({
                         ficha: fData,
                         profissional: usuarioAtual,
                         dataAtendimento: f.dataPreenchimento,
@@ -1590,11 +1590,11 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                       mostrarAlerta('erro', 'Erro ao gerar PDF da ficha.');
                     }
                   }}
-                  onCompartilharPdfFicha={(f) => {
+                  onCompartilharPdfFicha={async (f) => {
                     try {
                       const sessoesList = f.sessoesJson ? JSON.parse(f.sessoesJson) : [];
                       const fData = JSON.parse(f.dadosFichaJson || '{}');
-                      compartilharPdfFicha({
+                      await compartilharPdfFicha({
                         ficha: fData,
                         profissional: usuarioAtual,
                         dataAtendimento: f.dataPreenchimento,
@@ -1750,10 +1750,10 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={async () => {
                                     try {
                                       const fData = JSON.parse(f.dadosFichaJson || '{}');
-                                      baixarPdfFicha({
+                                      await baixarPdfFicha({
                                         ficha: fData,
                                         profissional: usuarioAtual,
                                         dataAtendimento: f.dataPreenchimento,
@@ -1772,10 +1772,10 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
 
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={async () => {
                                     try {
                                       const fData = JSON.parse(f.dadosFichaJson || '{}');
-                                      compartilharPdfFicha({
+                                      await compartilharPdfFicha({
                                         ficha: fData,
                                         profissional: usuarioAtual,
                                         dataAtendimento: f.dataPreenchimento,

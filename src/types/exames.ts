@@ -1,3 +1,5 @@
+import { UsuarioProfissional } from './usuario';
+
 export type SituacaoMarcador = 
   | 'Abaixo da faixa'
   | 'Próximo do limite'
@@ -66,4 +68,5 @@ export interface CartaEncaminhamentoParams {
   profissionalTitulo?: string;
   profissionalRegistro?: string;
   profissionalClinica?: string;
+  profissional?: UsuarioProfissional | null; // p/ logo da clínica salva na conta
 }

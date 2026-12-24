@@ -1785,7 +1785,7 @@ export const FichaAvaliacaoCapilarWizard: React.FC<FichaAvaliacaoCapilarWizardPr
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => baixarPdfFicha({ ficha, profissional, sessoes: ficha.sessoes })}
+                onClick={() => { void baixarPdfFicha({ ficha, profissional, sessoes: ficha.sessoes }).catch(() => alert('Erro ao gerar PDF da ficha.')); }}
                 className="py-3 px-4 rounded-2xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition-colors"
               >
                 <Download className="w-4 h-4" />
@@ -1794,7 +1794,7 @@ export const FichaAvaliacaoCapilarWizard: React.FC<FichaAvaliacaoCapilarWizardPr
 
               <button
                 type="button"
-                onClick={() => compartilharPdfFicha({ ficha, profissional, sessoes: ficha.sessoes })}
+                onClick={() => { void compartilharPdfFicha({ ficha, profissional, sessoes: ficha.sessoes }).catch(() => alert('Erro ao compartilhar PDF.')); }}
                 className="py-3 px-4 rounded-2xl border border-teal-300 dark:border-teal-700 hover:bg-teal-50 dark:hover:bg-teal-950/40 text-teal-800 dark:text-teal-300 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
               >
                 <Share2 className="w-4 h-4" />

@@ -258,7 +258,7 @@ service cloud.firestore {
 
     function isValidUsuarioProfissional(data) {
       return data.keys().hasAll(['uid', 'nome', 'email']) &&
-             data.keys().hasOnly(['uid', 'papel', 'nome', 'email', 'telefone', 'endereco', 'nomeDoEspaco', 'titulo', 'registro', 'clinica', 'fotoUrl', 'senhaAlteradaEm', 'planoId', 'planoStatus', 'planoCiclo', 'planoValidade', 'planoIniciadoEm', 'planoMetodo', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'papel', 'nome', 'email', 'telefone', 'endereco', 'nomeDoEspaco', 'titulo', 'registro', 'clinica', 'fotoUrl', 'logoClinicaUrl', 'logoClinicaPath', 'senhaAlteradaEm', 'planoId', 'planoStatus', 'planoCiclo', 'planoValidade', 'planoIniciadoEm', 'planoMetodo', 'createdAt', 'updatedAt']) &&
              data.uid is string && data.uid.size() <= 128 &&
              data.nome is string && data.nome.size() <= 200 &&
              data.email is string && data.email.size() <= 200 &&
@@ -270,6 +270,8 @@ service cloud.firestore {
              (!('registro' in data) || data.registro == null || (data.registro is string && data.registro.size() <= 100)) &&
              (!('clinica' in data) || (data.clinica is string && data.clinica.size() <= 200)) &&
              (!('fotoUrl' in data) || (data.fotoUrl is string && data.fotoUrl.size() <= 1000)) &&
+             (!('logoClinicaUrl' in data) || data.logoClinicaUrl == null || (data.logoClinicaUrl is string && data.logoClinicaUrl.size() <= 1000)) &&
+             (!('logoClinicaPath' in data) || data.logoClinicaPath == null || (data.logoClinicaPath is string && data.logoClinicaPath.size() <= 300)) &&
              (!('senhaAlteradaEm' in data) || (data.senhaAlteradaEm is string && data.senhaAlteradaEm.size() <= 64)) &&
              (!('planoId' in data) || (data.planoId is string && data.planoId.size() <= 50)) &&
              (!('planoStatus' in data) || (data.planoStatus is string && data.planoStatus.size() <= 50)) &&

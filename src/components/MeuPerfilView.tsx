@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   User, 
   Mail, 
@@ -19,10 +19,19 @@ import {
   Award,
   Crown,
   ChevronRight,
-  Gift
+  Gift,
+  Image as ImageIcon,
+  Upload,
+  Trash2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { obterRotuloPlano, obterNomeCompletoPlano } from '../types/assinatura';
+import {
+  salvarLogoClinica,
+  excluirLogoClinica,
+  obterLogoLegadaLocal,
+  limparLogoLegadaLocal
+} from '../services/logoClinicaService';
 
 interface MeuPerfilViewProps {
   onVoltarParaPainel?: () => void;
@@ -52,6 +61,12 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
   const [mostrarSenha, setMostrarSenha] = useState(false);
   const [salvandoSenha, setSalvandoSenha] = useState(false);
   const [mensagemSenha, setMensagemSenha] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
+
+  // Logo da clínica (salva na conta, usada em todos os PDFs)
+  const inputLogoRef = useRef<HTMLInputElement | null>(null);
+  const [processandoLogo, setProcessandoLogo] = useState(false);
+  const [feedbackLogo, setFeedbackLogo] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
+  const [logoLegada, setLogoLegada] = useState<string | null>(() => obterLogoLegadaLocal());
 
   // Estados de salvamento de perfil
   const [salvandoPerfil, setSalvandoPerfil] = useState(false);
@@ -108,6 +123,77 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
       });
     } finally {
       setSalvandoPerfil(false);
+    }
+  };
+
+  // Enviar/trocar a logo da clínica (Storage + cadastro, feedback só após confirmar)
+  const handleSelecionarLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const arquivo = e.target.files?.[0];
+    e.target.value = '';
+    if (!arquivo || !usuarioAtual) return;
+
+    setProcessandoLogo(true);
+    setFeedbackLogo(null);
+    try {
+      await salvarLogoClinica({ uid: usuarioAtual.uid, arquivo, atualizarPerfil });
+      setLogoLegada(null);
+      setFeedbackLogo({ tipo: 'sucesso', texto: 'Logo da clínica salva na sua conta! Ela já entra em todos os PDFs.' });
+    } catch (err) {
+      setFeedbackLogo({
+        tipo: 'erro',
+        texto: err instanceof Error ? err.message : 'Não foi possível salvar a logo. Tente novamente.'
+      });
+    } finally {
+      setProcessandoLogo(false);
+    }
+  };
+
+  // Migrar a logo antiga que estava só neste navegador para a conta
+  const handleMigrarLogoLegada = async () => {
+    if (!logoLegada || !usuarioAtual) return;
+    setProcessandoLogo(true);
+    setFeedbackLogo(null);
+    try {
+      await salvarLogoClinica({ uid: usuarioAtual.uid, dataUrlLegada: logoLegada, atualizarPerfil });
+      setLogoLegada(null);
+      setFeedbackLogo({ tipo: 'sucesso', texto: 'Logo salva na sua conta! Agora ela acompanha você em qualquer aparelho.' });
+    } catch (err) {
+      setFeedbackLogo({
+        tipo: 'erro',
+        texto: err instanceof Error ? err.message : 'Não foi possível salvar a logo na conta. Tente novamente.'
+      });
+    } finally {
+      setProcessandoLogo(false);
+    }
+  };
+
+  const handleDescartarLogoLegada = () => {
+    limparLogoLegadaLocal();
+    setLogoLegada(null);
+  };
+
+  // Excluir a logo da clínica (Storage + cadastro)
+  const handleExcluirLogo = async () => {
+    if (!usuarioAtual) return;
+    if (!window.confirm('Excluir a logo da clínica? Os próximos PDFs sairão sem logo.')) return;
+
+    setProcessandoLogo(true);
+    setFeedbackLogo(null);
+    try {
+      await excluirLogoClinica({
+        uid: usuarioAtual.uid,
+        logoClinicaPath: usuarioAtual.logoClinicaPath,
+        atualizarPerfil
+      });
+      setLogoLegada(null);
+      setFeedbackLogo({ tipo: 'sucesso', texto: 'Logo da clínica excluída.' });
+    } catch (err) {
+      setFeedbackLogo({
+        tipo: 'erro',
+        texto: err instanceof Error ? err.message : 'Não foi possível excluir a logo. Tente novamente.'
+      });
+    } finally {
+      setProcessandoLogo(false);
     }
   };
 
@@ -420,6 +506,138 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
               </button>
             </div>
           </form>
+
+          {/* Card: Logo da Clínica (conta -> todos os PDFs) */}
+          <div className="glass-card p-5 sm:p-7 space-y-5">
+            <div className="flex items-center gap-2 pb-3 border-b border-slate-200/60 dark:border-white/[0.08]">
+              <div className="w-8 h-8 rounded-xl glass-button flex items-center justify-center text-teal-700 dark:text-teal-400">
+                <ImageIcon className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  Logo da Clínica
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Salva na sua conta e estampada automaticamente no cabeçalho de todos os PDFs.
+                </p>
+              </div>
+            </div>
+
+            {feedbackLogo && (
+              <div className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 ${
+                feedbackLogo.tipo === 'sucesso'
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                  : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+              }`}>
+                {feedbackLogo.tipo === 'sucesso' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                )}
+                <span>{feedbackLogo.texto}</span>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row items-center gap-5">
+              {/* Pré-visualização */}
+              <div className="w-44 h-28 shrink-0 rounded-2xl bg-white border border-dashed border-slate-300 dark:border-slate-700 p-3 flex items-center justify-center">
+                {usuarioAtual.logoClinicaUrl ? (
+                  <img
+                    src={usuarioAtual.logoClinicaUrl}
+                    alt="Logo da clínica"
+                    className="max-h-full max-w-full object-contain"
+                  />
+                ) : logoLegada ? (
+                  <img
+                    src={logoLegada}
+                    alt="Logo encontrada neste aparelho"
+                    className="max-h-full max-w-full object-contain"
+                  />
+                ) : (
+                  <div className="text-center space-y-1">
+                    <ImageIcon className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="text-[11px] text-slate-400">Nenhuma logo cadastrada</p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 space-y-3 text-center sm:text-left">
+                {!usuarioAtual.logoClinicaUrl && logoLegada ? (
+                  <>
+                    <p className="text-xs text-amber-700 dark:text-amber-300 font-semibold">
+                      Encontramos uma logo salva só neste aparelho. Salve na sua conta para ela
+                      acompanhar você em qualquer dispositivo e entrar em todos os PDFs.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                      <button
+                        type="button"
+                        onClick={handleMigrarLogoLegada}
+                        disabled={processandoLogo}
+                        className="px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-semibold text-xs flex items-center gap-2 shadow-sm transition-all disabled:opacity-50"
+                      >
+                        <Save className="w-4 h-4" />
+                        <span>{processandoLogo ? 'Salvando...' : 'Salvar esta logo na conta'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDescartarLogoLegada}
+                        disabled={processandoLogo}
+                        className="px-4 py-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950 font-semibold text-xs flex items-center gap-2 transition-colors disabled:opacity-50"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        <span>Descartar</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {usuarioAtual.logoClinicaUrl
+                      ? 'Esta é a logo que aparece nos seus laudos, fichas, comparativos e cartas em PDF.'
+                      : 'Envie a logo da sua clínica para ela aparecer nos laudos, fichas, comparativos e cartas em PDF.'}
+                    {' '}Recomendamos <strong>PNG com fundo transparente</strong>. Aceita PNG, JPG ou WebP de até 5 MB.
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                  <input
+                    ref={inputLogoRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                    onChange={handleSelecionarLogo}
+                    disabled={processandoLogo}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => inputLogoRef.current?.click()}
+                    disabled={processandoLogo}
+                    className="px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-semibold text-xs flex items-center gap-2 shadow-sm shadow-teal-700/25 transition-all disabled:opacity-50"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>
+                      {processandoLogo
+                        ? 'Processando...'
+                        : usuarioAtual.logoClinicaUrl
+                          ? 'Trocar logo'
+                          : 'Enviar logo'}
+                    </span>
+                  </button>
+
+                  {usuarioAtual.logoClinicaUrl && (
+                    <button
+                      type="button"
+                      onClick={handleExcluirLogo}
+                      disabled={processandoLogo}
+                      className="px-4 py-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950 font-semibold text-xs flex items-center gap-2 transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Excluir logo</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* ========================================================================= */}

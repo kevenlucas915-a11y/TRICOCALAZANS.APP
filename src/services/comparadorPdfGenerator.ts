@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { Paciente } from '../types/paciente';
 import { UsuarioProfissional } from '../types/usuario';
+import { carregarLogoClinica, desenharLogoClinica, LogoClinicaCarregada } from './logoClinicaService';
 import type { ItemFotoComparacao } from '../components/ComparadorPacienteView';
 
 export interface DeltasMetricosComparador {
@@ -36,24 +37,6 @@ function normalizarNome(nome: string): string {
     .replace(/[^a-zA-Z0-9]/g, '_')
     .replace(/_+/g, '_')
     .replace(/^_|_$/g, '') || 'Paciente';
-}
-
-function obterLogo(optionsLogo?: string, profissional?: UsuarioProfissional | null): string | null {
-  if (optionsLogo && (optionsLogo.startsWith('data:image') || optionsLogo.startsWith('http'))) {
-    return optionsLogo;
-  }
-  try {
-    const salvoLocal = localStorage.getItem('tricoview_logo_png');
-    if (salvoLocal && (salvoLocal.startsWith('data:image') || salvoLocal.startsWith('http'))) {
-      return salvoLocal;
-    }
-  } catch {}
-
-  const profLogo = (profissional as any)?.logoUrl || profissional?.fotoUrl;
-  if (profLogo && (profLogo.startsWith('data:image') || profLogo.startsWith('http'))) {
-    return profLogo;
-  }
-  return null;
 }
 
 /**
@@ -139,7 +122,7 @@ export async function gerarPdfComparativoAntesDepois(options: ComparativoAntesDe
   const [imgAData, imgBData, logoData] = await Promise.all([
     carregarImagemBase64(fotoA.url),
     carregarImagemBase64(fotoB.url),
-    obterLogo(options.logoPngUrl, profissional) ? carregarImagemBase64(obterLogo(options.logoPngUrl, profissional)!) : Promise.resolve(null)
+    carregarLogoClinica(profissional, options.logoPngUrl)
   ]);
 
   // =========================================================================
@@ -156,13 +139,8 @@ export async function gerarPdfComparativoAntesDepois(options: ComparativoAntesDe
   doc.roundedRect(marginX, 7, contentWidth, 23, 2.5, 2.5, 'S');
 
   let textOffsetX = 5;
-  if (logoData && logoData.dataUrl) {
-    try {
-      doc.addImage(logoData.dataUrl, logoData.formato, marginX + 3.5, 8.5, 19, 19, undefined, 'FAST');
-      textOffsetX = 26;
-    } catch (e) {
-      console.warn('Erro ao inserir logo no PDF Antes/Depois:', e);
-    }
+  if (logoData && desenharLogoClinica(doc, logoData, marginX + 1.5, 9.5, 24, 19)) {
+    textOffsetX = 28;
   }
 
   // Título e Subtítulo

@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { RespostaAnamnese, RespostaItemAnamnese } from '../types/anamnese';
 import { UsuarioProfissional } from '../types/usuario';
+import { carregarLogoClinica, desenharLogoClinica, LogoClinicaCarregada } from './logoClinicaService';
 
 export interface AnamnesePdfOptions {
   resposta: RespostaAnamnese;
@@ -24,31 +25,6 @@ function normalizarNomeArquivo(nome: string): string {
     .replace(/^_|_$/g, '') || 'Paciente';
 }
 
-function obterLogoPng(optionsLogo?: string, profissional?: UsuarioProfissional | null): string | null {
-  if (optionsLogo && (optionsLogo.startsWith('data:image') || optionsLogo.startsWith('http'))) {
-    return optionsLogo;
-  }
-  try {
-    const salvoLocal = localStorage.getItem('tricoview_logo_png');
-    if (salvoLocal && (salvoLocal.startsWith('data:image') || salvoLocal.startsWith('http'))) {
-      return salvoLocal;
-    }
-  } catch {}
-
-  const profLogo = (profissional as any)?.logoUrl || profissional?.fotoUrl;
-  if (profLogo && (profLogo.startsWith('data:image') || profLogo.startsWith('http'))) {
-    return profLogo;
-  }
-  return null;
-}
-
-function detectarFormato(src: string): 'PNG' | 'JPEG' {
-  if (src.startsWith('data:image/png') || src.toLowerCase().includes('.png')) {
-    return 'PNG';
-  }
-  return 'JPEG';
-}
-
 /**
  * Desenha o cabeçalho padrão com Logo em PNG e dados do especialista
  */
@@ -57,7 +33,7 @@ function desenharCabecalhoPadrao(
   tituloDocumento: string,
   subtitulo: string,
   profissional: UsuarioProfissional | null | undefined,
-  logoSrc: string | null,
+  logo: LogoClinicaCarregada | null,
   pageWidth: number,
   marginX: number,
   contentWidth: number,
@@ -75,17 +51,12 @@ function desenharCabecalhoPadrao(
     doc.setDrawColor(203, 213, 225);
     doc.roundedRect(marginX, 8, contentWidth, 24, 3, 3, 'S');
 
-    const temLogo = Boolean(logoSrc);
-    const textOffsetX = temLogo ? 26 : 5;
+    const temLogo = Boolean(logo);
+    const textOffsetX = temLogo ? 28 : 5;
 
-    // Inserção da Logo em PNG no cabeçalho
-    if (temLogo && logoSrc) {
-      try {
-        const fmt = detectarFormato(logoSrc);
-        doc.addImage(logoSrc, fmt, marginX + 3.5, 9.5, 19, 19, undefined, 'FAST');
-      } catch (e) {
-        console.warn('Erro ao inserir logo PNG no documento PDF:', e);
-      }
+    // Logo da clínica salva na conta, sem distorcer a proporção
+    if (temLogo) {
+      desenharLogoClinica(doc, logo, marginX + 1.5, 10.5, 24, 19);
     }
 
     // Título Principal
@@ -156,7 +127,7 @@ function desenharRodapePadrao(doc: jsPDF, pageWidth: number, pageHeight: number,
 /**
  * Gera PDF de uma única Resposta de Anamnese
  */
-export function gerarDocumentoPdfAnamnese(options: AnamnesePdfOptions): jsPDF {
+export async function gerarDocumentoPdfAnamnese(options: AnamnesePdfOptions): Promise<jsPDF> {
   const { resposta, profissional } = options;
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -170,7 +141,7 @@ export function gerarDocumentoPdfAnamnese(options: AnamnesePdfOptions): jsPDF {
   const contentWidth = pageWidth - marginX * 2;
   const bottomLimit = 275;
 
-  const logoSrc = obterLogoPng(options.logoPngUrl, profissional);
+  const logo = await carregarLogoClinica(profissional, options.logoPngUrl);
   const dataFormatada = new Date(resposta.dataPreenchimento || resposta.createdAt).toLocaleString('pt-BR');
 
   let currentY = desenharCabecalhoPadrao(
@@ -178,7 +149,7 @@ export function gerarDocumentoPdfAnamnese(options: AnamnesePdfOptions): jsPDF {
     resposta.modeloTitulo || 'Laudo de Anamnese',
     'Questionário e Avaliação Clínica de Tricologia',
     profissional,
-    logoSrc,
+    logo,
     pageWidth,
     marginX,
     contentWidth,
@@ -193,7 +164,7 @@ export function gerarDocumentoPdfAnamnese(options: AnamnesePdfOptions): jsPDF {
         resposta.modeloTitulo,
         '',
         profissional,
-        logoSrc,
+        logo,
         pageWidth,
         marginX,
         contentWidth,
@@ -333,7 +304,7 @@ export function gerarDocumentoPdfAnamnese(options: AnamnesePdfOptions): jsPDF {
 /**
  * Gera um Dossiê Consolidado com TODAS as anamneses em um único arquivo PDF
  */
-export function gerarDocumentoPdfTodasRespostas(options: TodasAnamnesesPdfOptions): jsPDF {
+export async function gerarDocumentoPdfTodasRespostas(options: TodasAnamnesesPdfOptions): Promise<jsPDF> {
   const { respostas, pacienteNome, profissional } = options;
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -347,7 +318,7 @@ export function gerarDocumentoPdfTodasRespostas(options: TodasAnamnesesPdfOption
   const contentWidth = pageWidth - marginX * 2;
   const bottomLimit = 275;
 
-  const logoSrc = obterLogoPng(options.logoPngUrl, profissional);
+  const logo = await carregarLogoClinica(profissional, options.logoPngUrl);
   const dataHoje = new Date().toLocaleDateString('pt-BR');
 
   let currentY = desenharCabecalhoPadrao(
@@ -355,7 +326,7 @@ export function gerarDocumentoPdfTodasRespostas(options: TodasAnamnesesPdfOption
     'Dossiê Completo de Anamneses',
     'Relatório Consolidado de Histórico e Avaliações Tricológicas',
     profissional,
-    logoSrc,
+    logo,
     pageWidth,
     marginX,
     contentWidth,
@@ -370,7 +341,7 @@ export function gerarDocumentoPdfTodasRespostas(options: TodasAnamnesesPdfOption
         'Dossiê Completo de Anamneses',
         '',
         profissional,
-        logoSrc,
+        logo,
         pageWidth,
         marginX,
         contentWidth,
@@ -575,8 +546,8 @@ export function gerarDocumentoPdfTodasRespostas(options: TodasAnamnesesPdfOption
 /**
  * Faz download do arquivo PDF de uma anamnese
  */
-export function baixarPdfRespostaAnamnese(options: AnamnesePdfOptions): void {
-  const doc = gerarDocumentoPdfAnamnese(options);
+export async function baixarPdfRespostaAnamnese(options: AnamnesePdfOptions): Promise<void> {
+  const doc = await gerarDocumentoPdfAnamnese(options);
   const nomeLimpo = normalizarNomeArquivo(options.resposta.pacienteNome);
   const tituloLimpo = normalizarNomeArquivo(options.resposta.modeloTitulo);
   const dataIso = options.resposta.dataPreenchimento
@@ -590,7 +561,7 @@ export function baixarPdfRespostaAnamnese(options: AnamnesePdfOptions): void {
  * Compartilha o PDF da anamnese usando a Web Share API no celular
  */
 export async function compartilharPdfRespostaAnamnese(options: AnamnesePdfOptions): Promise<boolean> {
-  const doc = gerarDocumentoPdfAnamnese(options);
+  const doc = await gerarDocumentoPdfAnamnese(options);
   const nomeLimpo = normalizarNomeArquivo(options.resposta.pacienteNome);
   const tituloLimpo = normalizarNomeArquivo(options.resposta.modeloTitulo);
   const dataIso = options.resposta.dataPreenchimento
@@ -622,8 +593,8 @@ export async function compartilharPdfRespostaAnamnese(options: AnamnesePdfOption
 /**
  * Faz download de todas as anamneses consolidadas em PDF
  */
-export function baixarPdfTodasRespostas(options: TodasAnamnesesPdfOptions): void {
-  const doc = gerarDocumentoPdfTodasRespostas(options);
+export async function baixarPdfTodasRespostas(options: TodasAnamnesesPdfOptions): Promise<void> {
+  const doc = await gerarDocumentoPdfTodasRespostas(options);
   const nomeLimpo = normalizarNomeArquivo(options.pacienteNome || 'Geral');
   const dataIso = new Date().toISOString().split('T')[0];
   const nomeArquivo = `Dossie_Todas_Anamneses_${nomeLimpo}_${dataIso}.pdf`;
@@ -634,7 +605,7 @@ export function baixarPdfTodasRespostas(options: TodasAnamnesesPdfOptions): void
  * Compartilha o PDF de todas as anamneses usando Web Share API
  */
 export async function compartilharPdfTodasRespostas(options: TodasAnamnesesPdfOptions): Promise<boolean> {
-  const doc = gerarDocumentoPdfTodasRespostas(options);
+  const doc = await gerarDocumentoPdfTodasRespostas(options);
   const nomeLimpo = normalizarNomeArquivo(options.pacienteNome || 'Geral');
   const dataIso = new Date().toISOString().split('T')[0];
   const nomeArquivo = `Dossie_Todas_Anamneses_${nomeLimpo}_${dataIso}.pdf`;

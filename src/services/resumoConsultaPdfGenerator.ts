@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { Paciente } from '../types/paciente';
 import { UsuarioProfissional } from '../types/usuario';
+import { carregarLogoClinica, desenharLogoClinica, LogoClinicaCarregada } from './logoClinicaService';
 
 export interface FotoResumoConsulta {
   id: string;
@@ -46,24 +47,6 @@ function normalizarNome(nome: string): string {
     .replace(/[^a-zA-Z0-9]/g, '_')
     .replace(/_+/g, '_')
     .replace(/^_|_$/g, '') || 'Paciente';
-}
-
-function obterLogo(optionsLogo?: string, profissional?: UsuarioProfissional | null): string | null {
-  if (optionsLogo && (optionsLogo.startsWith('data:image') || optionsLogo.startsWith('http'))) {
-    return optionsLogo;
-  }
-  try {
-    const salvoLocal = localStorage.getItem('tricoview_logo_png');
-    if (salvoLocal && (salvoLocal.startsWith('data:image') || salvoLocal.startsWith('http'))) {
-      return salvoLocal;
-    }
-  } catch {}
-
-  const profLogo = (profissional as any)?.logoUrl || profissional?.fotoUrl;
-  if (profLogo && (profLogo.startsWith('data:image') || profLogo.startsWith('http'))) {
-    return profLogo;
-  }
-  return null;
 }
 
 function formatarDataBr(dataIso: string): string {
@@ -163,7 +146,7 @@ export async function gerarPdfResumoConsulta(options: ResumoConsultaOptions): Pr
   const contentWidth = pageWidth - marginX * 2;
   const bottomLimit = 278;
 
-  const logoSrc = obterLogo(logoPngUrl, profissional);
+  const logo = await carregarLogoClinica(profissional, logoPngUrl);
   const dataAtendimentoFormatada = formatarDataBr(dataConsulta);
   const dataHoje = new Date().toLocaleDateString('pt-BR');
 
@@ -178,16 +161,11 @@ export async function gerarPdfResumoConsulta(options: ResumoConsultaOptions): Pr
       doc.setDrawColor(203, 213, 225);
       doc.roundedRect(marginX, 8, contentWidth, 24, 3, 3, 'S');
 
-      const temLogo = Boolean(logoSrc);
-      const textOffsetX = temLogo ? 26 : 5;
+      const temLogo = Boolean(logo);
+      const textOffsetX = temLogo ? 28 : 5;
 
-      if (temLogo && logoSrc) {
-        try {
-          const fmt = logoSrc.startsWith('data:image/png') ? 'PNG' : 'JPEG';
-          doc.addImage(logoSrc, fmt, marginX + 3.5, 9.5, 19, 19, undefined, 'FAST');
-        } catch (e) {
-          console.warn('Erro ao inserir logo no cabeçalho:', e);
-        }
+      if (temLogo) {
+        desenharLogoClinica(doc, logo, marginX + 1.5, 10.5, 24, 19);
       }
 
       doc.setFont('helvetica', 'bold');

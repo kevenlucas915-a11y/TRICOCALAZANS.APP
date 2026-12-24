@@ -34,6 +34,17 @@ service firebase.storage {
                             && request.resource.size <= 25 * 1024 * 1024;
     }
 
+    // Logo da clínica do profissional (estampada nos PDFs; leitura pública,
+    // escrita e exclusão somente do dono autenticado)
+    match /clinicas/{uid}/logo.png {
+      allow read: if true;
+      allow delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null
+                            && request.auth.uid == uid
+                            && request.resource.contentType == 'image/png'
+                            && request.resource.size < 5 * 1024 * 1024;
+    }
+
     // Bloqueio padrão para qualquer outra pasta não mapeada
     match /{allPaths=**} {
       allow read, write: if false;
