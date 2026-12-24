@@ -19,6 +19,7 @@ import { UsuarioProfissional } from '../types/usuario';
 import { ConvitePaciente } from '../types/portal';
 import { gerarConvitePortal } from '../services/portalService';
 import { profissionalTemAcessoPortal, NIVEL_MINIMO_PORTAL } from '../config/portalConfig';
+import { useConfigPlanos } from '../services/configPlanosService';
 
 interface ModalConvitePortalProps {
   paciente: Paciente;
@@ -35,7 +36,8 @@ export const ModalConvitePortal: React.FC<ModalConvitePortalProps> = ({
   onNavegarParaPlanos,
   onPacienteAtualizado
 }) => {
-  const temPermissaoPlano = profissionalTemAcessoPortal(profissional);
+  const { configs: configsPlanos } = useConfigPlanos();
+  const temPermissaoPlano = profissionalTemAcessoPortal(profissional, configsPlanos);
   const [carregando, setCarregando] = useState(false);
   const [copiado, setCopiado] = useState(false);
   const [linkGerado, setLinkGerado] = useState<string>('');

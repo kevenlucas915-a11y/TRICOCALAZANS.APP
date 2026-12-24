@@ -56,6 +56,7 @@ import {
   temPermissaoExamesManual 
 } from '../config/planos';
 import { AVISO_PRIVACIDADE_LAUDO } from '../config/promptsIA';
+import { useConfigPlanos } from '../services/configPlanosService';
 import { auth } from '../firebase';
 import { comprimirImagemArquivo } from '../utils/imageCompressor';
 import { useBackHandler } from '../utils/navigationHistory';
@@ -76,8 +77,10 @@ export const ExamesView: React.FC<ExamesViewProps> = ({
   // Verificação de permissões do plano
   const planoId = usuarioAtual?.planoId || 'master';
   const planoStatus = usuarioAtual?.planoStatus || 'trial';
-  const podeAcessarManual = temPermissaoExamesManual(planoId, planoStatus, usuarioAtual?.email);
-  const podeAcessarIa = temPermissaoExamesIa(planoId, planoStatus, usuarioAtual?.email);
+  const { configs: configsPlanos } = useConfigPlanos();
+  const opcoesGate = { usuario: usuarioAtual, configs: configsPlanos };
+  const podeAcessarManual = temPermissaoExamesManual(planoId, planoStatus, usuarioAtual?.email, opcoesGate);
+  const podeAcessarIa = temPermissaoExamesIa(planoId, planoStatus, usuarioAtual?.email, opcoesGate);
 
   // Estados principais
   const [exames, setExames] = useState<ExameLaboratorial[]>([]);

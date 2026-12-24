@@ -73,7 +73,9 @@ import {
 import {
   salvarLogoClinica,
   excluirLogoClinica,
-  obterLogoLegadaLocal
+  obterLogoLegadaLocal,
+  temLogoClinicaNaConta,
+  useLogoClinica
 } from '../services/logoClinicaService';
 
 interface AnamneseViewProps {
@@ -136,8 +138,9 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
   // Alerta de Limite do Plano Starter
   const [modalLimitePlano, setModalLimitePlano] = useState(false);
 
-  // Logo da clínica: fonte única é a conta (Meu Perfil); aqui só reflete.
-  const logoPngUrl = usuarioAtual?.logoClinicaUrl || null;
+  // Logo da clínica: fonte única é a conta (Firestore); aqui só reflete.
+  const { dataUrl: logoPngUrl, setDataUrl: setLogoPngUrl } = useLogoClinica(usuarioAtual);
+  const temLogoNaConta = temLogoClinicaNaConta(usuarioAtual);
   const [logoLegada, setLogoLegada] = useState<string | null>(() => obterLogoLegadaLocal());
   const [modalLogoAberto, setModalLogoAberto] = useState(false);
   const [carregandoLogo, setCarregandoLogo] = useState(false);
@@ -154,7 +157,8 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
 
     setCarregandoLogo(true);
     try {
-      await salvarLogoClinica({ uid: usuarioAtual.uid, arquivo, atualizarPerfil });
+      const salva = await salvarLogoClinica({ uid: usuarioAtual.uid, arquivo, atualizarPerfil });
+      setLogoPngUrl(salva.dataUrl);
       setLogoLegada(null);
       mostrarNotificacao('Logo da clínica salva na sua conta e ativa em todos os PDFs!');
     } catch (err) {
@@ -171,7 +175,8 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
     if (!logoLegada || !usuarioAtual) return;
     setCarregandoLogo(true);
     try {
-      await salvarLogoClinica({ uid: usuarioAtual.uid, dataUrlLegada: logoLegada, atualizarPerfil });
+      const salva = await salvarLogoClinica({ uid: usuarioAtual.uid, dataUrlLegada: logoLegada, atualizarPerfil });
+      setLogoPngUrl(salva.dataUrl);
       setLogoLegada(null);
       mostrarNotificacao('Logo salva na sua conta e ativa em todos os PDFs!');
     } catch (err) {
@@ -194,6 +199,7 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
         logoClinicaPath: usuarioAtual.logoClinicaPath,
         atualizarPerfil
       });
+      setLogoPngUrl(null);
       setLogoLegada(null);
       mostrarNotificacao('Logo da clínica excluída.');
     } catch (err) {
@@ -1677,14 +1683,14 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                 type="button"
                 onClick={() => setModalLogoAberto(true)}
                 className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors border ${
-                  logoPngUrl 
+                  temLogoNaConta
                     ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border-teal-300 dark:border-teal-700/80 hover:bg-teal-100'
                     : 'glass-button text-slate-600 dark:text-slate-300 hover:text-teal-700'
                 }`}
                 title="Logo da clínica salva na conta, estampada no cabeçalho dos PDFs"
               >
                 <ImageIcon className="w-3.5 h-3.5 text-teal-600" />
-                <span>{logoPngUrl ? 'Logo da Clínica Ativa' : 'Inserir Logo da Clínica'}</span>
+                <span>{temLogoNaConta ? 'Logo da Clínica Ativa' : 'Inserir Logo da Clínica'}</span>
               </button>
 
               {/* Botão Salvar Todas em PDF */}

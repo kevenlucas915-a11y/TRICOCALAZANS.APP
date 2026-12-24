@@ -256,9 +256,35 @@ service cloud.firestore {
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
+    function isValidRecursosPlano(data) {
+      return data is map &&
+             data.keys().hasOnly(['atlas', 'portalPaciente', 'examesManual', 'examesIa', 'limiteIaMes', 'comparadorAvancado', 'laudoSemMarca', 'modelosPersonalizados', 'suportePrioritario']) &&
+             (!('atlas' in data) || (data.atlas is bool)) &&
+             (!('portalPaciente' in data) || (data.portalPaciente is bool)) &&
+             (!('examesManual' in data) || (data.examesManual is bool)) &&
+             (!('examesIa' in data) || (data.examesIa is bool)) &&
+             (!('limiteIaMes' in data) || (data.limiteIaMes is number && data.limiteIaMes >= 0 && data.limiteIaMes <= 100000)) &&
+             (!('comparadorAvancado' in data) || (data.comparadorAvancado is bool)) &&
+             (!('laudoSemMarca' in data) || (data.laudoSemMarca is bool)) &&
+             (!('modelosPersonalizados' in data) || (data.modelosPersonalizados is bool)) &&
+             (!('suportePrioritario' in data) || (data.suportePrioritario is bool));
+    }
+
+    function isValidConfigPlano(data, planoId) {
+      return data.keys().hasAll(['id', 'nome', 'preco', 'diasValidade', 'limitePacientes', 'recursos']) &&
+             data.keys().hasOnly(['id', 'nome', 'preco', 'diasValidade', 'limitePacientes', 'recursos', 'updatedAt']) &&
+             data.id == planoId &&
+             data.nome is string && data.nome.size() <= 120 &&
+             data.preco is number && data.preco >= 0 && data.preco <= 1000000 &&
+             data.diasValidade is number && data.diasValidade >= 1 && data.diasValidade <= 3650 &&
+             (data.limitePacientes == null || (data.limitePacientes is number && data.limitePacientes >= 0 && data.limitePacientes <= 1000000)) &&
+             isValidRecursosPlano(data.recursos) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
     function isValidUsuarioProfissional(data) {
       return data.keys().hasAll(['uid', 'nome', 'email']) &&
-             data.keys().hasOnly(['uid', 'papel', 'nome', 'email', 'telefone', 'endereco', 'nomeDoEspaco', 'titulo', 'registro', 'clinica', 'fotoUrl', 'logoClinicaUrl', 'logoClinicaPath', 'senhaAlteradaEm', 'planoId', 'planoStatus', 'planoCiclo', 'planoValidade', 'planoIniciadoEm', 'planoMetodo', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'papel', 'nome', 'email', 'telefone', 'endereco', 'nomeDoEspaco', 'titulo', 'registro', 'clinica', 'fotoUrl', 'logoClinicaUrl', 'logoClinicaPath', 'senhaAlteradaEm', 'planoId', 'planoStatus', 'planoCiclo', 'planoValidade', 'planoIniciadoEm', 'planoMetodo', 'campanhaCodigo', 'planoLimitePacientes', 'planoRecursos', 'createdAt', 'updatedAt']) &&
              data.uid is string && data.uid.size() <= 128 &&
              data.nome is string && data.nome.size() <= 200 &&
              data.email is string && data.email.size() <= 200 &&
@@ -279,6 +305,9 @@ service cloud.firestore {
              (!('planoValidade' in data) || (data.planoValidade is string && data.planoValidade.size() <= 64)) &&
              (!('planoIniciadoEm' in data) || (data.planoIniciadoEm is string && data.planoIniciadoEm.size() <= 64)) &&
              (!('planoMetodo' in data) || (data.planoMetodo is string && data.planoMetodo.size() <= 30)) &&
+             (!('campanhaCodigo' in data) || data.campanhaCodigo == null || (data.campanhaCodigo is string && data.campanhaCodigo.size() <= 64)) &&
+             (!('planoLimitePacientes' in data) || data.planoLimitePacientes == null || (data.planoLimitePacientes is number && data.planoLimitePacientes >= 0 && data.planoLimitePacientes <= 1000000)) &&
+             (!('planoRecursos' in data) || data.planoRecursos == null || isValidRecursosPlano(data.planoRecursos)) &&
              (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
@@ -401,6 +430,50 @@ service cloud.firestore {
       allow get, list: if true;
       allow create, update: if isValidId(exameId) && (request.auth == null || (!isPaciente() && incoming().userId == request.auth.uid) || isAdmin());
       allow delete: if isValidId(exameId) && (request.auth == null || (!isPaciente() && existing().userId == request.auth.uid) || isAdmin());
+    }
+
+    // Logo da clínica no Firestore (sem Cloud Storage): documento com
+    // dataUrl otimizado. Leitura/escrita/exclusão somente do dono ou admin.
+    function isValidLogoClinica(data, uid) {
+      return data.keys().hasAll(['uid', 'dataUrl', 'largura', 'altura', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'dataUrl', 'largura', 'altura', 'updatedAt']) &&
+             data.uid == uid &&
+             data.dataUrl is string && data.dataUrl.size() <= 900000 &&
+             (data.dataUrl.matches('^data:image/png;base64,.*')
+              || data.dataUrl.matches('^data:image/webp;base64,.*')
+              || data.dataUrl.matches('^data:image/jpeg;base64,.*')) &&
+             data.largura is number && data.largura >= 1 && data.largura <= 2000 &&
+             data.altura is number && data.altura >= 1 && data.altura <= 2000 &&
+             data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    match /logos_clinicas/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create, update: if request.auth != null
+        && (request.auth.uid == uid || isAdmin())
+        && isValidLogoClinica(incoming(), uid);
+      allow delete: if request.auth != null && (request.auth.uid == uid || isAdmin());
+    }
+
+    // Configuração editável de planos (Administração > Configurações de Planos).
+    // Leitura pública (preços/limites exibidos na página de planos);
+    // escrita somente de administradores.
+    match /configuracoes_planos/{planoId} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && planoId in ['degustacao', 'mensal', 'anual']
+        && isValidConfigPlano(incoming(), planoId);
+      allow delete: if isAdmin();
+    }
+
+    // Campanhas de link único de acesso e resgates: acesso direto negado.
+    // Quem lê/grava é o servidor (firebase-admin) com transação;
+    // admin pode consultar direto no console/app se precisar.
+    match /campanhas_convite/{codigo} {
+      allow read, write: if isAdmin();
+    }
+    match /resgates_convite/{resgateId} {
+      allow read, write: if isAdmin();
     }
 
     // Registro de uso de IA: leitura só pelo próprio usuário; escrita false (restrita ao backend)

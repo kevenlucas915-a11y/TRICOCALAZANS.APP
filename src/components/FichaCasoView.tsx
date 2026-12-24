@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { temAcessoAtlas } from '../types/assinatura';
+import { useConfigPlanos } from '../services/configPlanosService';
 
 interface FichaCasoViewProps {
   caso: CasoAtlas;
@@ -38,7 +39,8 @@ export const FichaCasoView: React.FC<FichaCasoViewProps> = ({
   onNavegarParaPlanos
 }) => {
   const { usuarioAtual } = useAuth();
-  const temAcesso = temAcessoAtlas(usuarioAtual);
+  const { configs: configsPlanos } = useConfigPlanos();
+  const temAcesso = temAcessoAtlas(usuarioAtual, configsPlanos);
   const isCasoLiberado = temAcesso;
 
   if (!isCasoLiberado) {

@@ -123,6 +123,8 @@ export function obterPathDaTela(tela: string, extra?: Record<string, any>): stri
       return '/area-do-cliente';
     case 'login':
       return '/login';
+    case 'convite':
+      return extra?.codigo ? `/convite/${extra.codigo}` : '/convite';
     default:
       return `/${tela}`;
   }
@@ -146,6 +148,7 @@ export function obterTelaDoPath(pathname: string): string | null {
   if (limpo === '/perfil' || limpo === '/meu-perfil') return 'perfil';
   if (limpo.startsWith('/area-do-cliente') || limpo.startsWith('/portal')) return 'area-do-cliente';
   if (limpo === '/login' || limpo === '/entrar') return 'login';
+  if (limpo.startsWith('/convite/')) return 'convite';
 
   return null;
 }

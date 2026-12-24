@@ -21,6 +21,7 @@ import { arquivoParaDataURL } from '../utils/imageStore';
 import { useCaseImage } from '../hooks/useCaseImage';
 import { useAuth } from '../context/AuthContext';
 import { usuarioPodeInserirDados, temAcessoAtlas } from '../types/assinatura';
+import { useConfigPlanos } from '../services/configPlanosService';
 import {
   Camera,
   Video,
@@ -107,7 +108,8 @@ export const MinhaCapturaView: React.FC<MinhaCapturaViewProps> = ({
   onMudarModoBancada
 }) => {
   const { usuarioAtual } = useAuth();
-  const usuarioTemAtlas = temAcessoAtlas(usuarioAtual);
+  const { configs: configsPlanos } = useConfigPlanos();
+  const usuarioTemAtlas = temAcessoAtlas(usuarioAtual, configsPlanos);
 
   // Modo da Bancada: 'registro' (Passo 3: Registro de Fotos por Área) ou 'analise' (Passo 4: Contagem de Fios, Óstios & Laudo)
   const [modoBancada, setModoBancada] = useState<'registro' | 'analise'>(modoInicial);

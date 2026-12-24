@@ -3,6 +3,13 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import Stripe from 'stripe';
 import fs from 'fs';
+import { randomBytes } from 'crypto';
+import firebaseAppletConfig from './firebase-applet-config.json';
+import {
+  CONFIG_PLANOS_PADRAO,
+  mesclarConfigsPlanos,
+  mesclarRecursos
+} from './src/config/configPlanosBase';
 import path from 'path';
 import { initializeApp as initAdminApp, getApps as getAdminApps, cert as adminCert } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
@@ -92,6 +99,10 @@ const PORT = Number(process.env.PORT) || 3000;
 
 // Inicialização segura do Firebase Admin
 let firebaseAdminInitialized = false;
+// Só é true com credencial de verdade (service account). Sem ela, o
+// initAdminApp() sem argumentos "inicializa", mas qualquer leitura/gravação
+// falha — as campanhas de convite exigem a credencial e avisam com clareza.
+let firebaseAdminComCredencial = false;
 try {
   if (process.env.FIREBASE_SERVICE_ACCOUNT) {
     const creds = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
@@ -99,6 +110,7 @@ try {
       credential: adminCert(creds)
     });
     firebaseAdminInitialized = true;
+    firebaseAdminComCredencial = true;
   } else if (!getAdminApps().length) {
     initAdminApp();
     firebaseAdminInitialized = true;
@@ -1162,6 +1174,379 @@ app.get('/api/indicacoes/todas', async (_req: Request, res: Response) => {
 });
 
 // ============================================================================
+// ROTAS DE CAMPANHAS DE LINK ÚNICO DE ACESSO (/api/convite/* e /api/admin/campanhas/*)
+// ============================================================================
+// Link único com vagas limitadas (ex.: 7 dias grátis para 15 alunas).
+// O resgate é transacional no Firestore: vaga consumida atomicamente,
+// um resgate por conta, sem rebaixar quem já tem plano pago ativo.
+// Autenticação ESTRITA: só ID token verificado pelo firebase-admin
+// (sem o fallback de decodificação usado em outras rotas).
+
+const COLECAO_CAMPANHAS = 'campanhas_convite';
+const COLECAO_RESGATES = 'resgates_convite';
+
+/**
+ * O app cliente usa o banco Firestore NOMEADO do firebase-applet-config.json
+ * (src/firebase.ts). As campanhas precisam gravar no mesmo banco, senão o
+ * resgate não aparece no perfil que o app lê. As rotas antigas seguem no
+ * banco padrão, sem alteração.
+ */
+const FIRESTORE_DATABASE_ID =
+  process.env.FIREBASE_DATABASE_ID || (firebaseAppletConfig as any).firestoreDatabaseId;
+
+function dbAdminNomeado() {
+  return getAdminFirestore(getAdminApps()[0], FIRESTORE_DATABASE_ID);
+}
+
+class ErroConvite extends Error {
+  status: number;
+  codigoErro: string;
+  constructor(status: number, codigoErro: string, mensagem: string) {
+    super(mensagem);
+    this.status = status;
+    this.codigoErro = codigoErro;
+  }
+}
+
+function responderErroConvite(res: Response, erro: any, contexto: string) {
+  if (erro instanceof ErroConvite) {
+    return res.status(erro.status).json({ sucesso: false, erro: erro.message, codigoErro: erro.codigoErro });
+  }
+  console.error(`Erro em ${contexto}:`, erro);
+  return res.status(500).json({
+    sucesso: false,
+    erro: 'Erro interno ao processar o convite. Tente novamente em instantes.',
+    codigoErro: 'erro_servidor'
+  });
+}
+
+function exigirFirebaseAdmin() {
+  if (!firebaseAdminInitialized || !firebaseAdminComCredencial || !getAdminApps().length) {
+    throw new ErroConvite(
+      503,
+      'servidor_sem_credencial',
+      'O servidor está sem a credencial do Firebase Admin (FIREBASE_SERVICE_ACCOUNT). O link de acesso não pode ser processado agora.'
+    );
+  }
+}
+
+/** Autenticação estrita: exige ID token válido verificado pelo firebase-admin. */
+async function autenticarEstrito(req: Request): Promise<{ uid: string; email?: string; nome?: string }> {
+  exigirFirebaseAdmin();
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    throw new ErroConvite(401, 'nao_autenticado', 'Faça login para continuar.');
+  }
+  const token = authHeader.split('Bearer ')[1].trim();
+  try {
+    const decoded = await getAdminAuth().verifyIdToken(token);
+    return { uid: decoded.uid, email: decoded.email, nome: (decoded as any).name };
+  } catch {
+    throw new ErroConvite(401, 'token_invalido', 'Sua sessão expirou. Saia e entre novamente.');
+  }
+}
+
+async function autenticarAdminEstrito(req: Request) {
+  const usuario = await autenticarEstrito(req);
+  if (!ehAdminEmail(usuario.email)) {
+    throw new ErroConvite(403, 'admin', 'Esta área é exclusiva de administradores.');
+  }
+  return usuario;
+}
+
+function validarCodigoCampanha(codigo: string): string {
+  const limpo = String(codigo || '').trim();
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(limpo)) {
+    throw new ErroConvite(404, 'nao_encontrada', 'Este link de convite não existe ou foi removido.');
+  }
+  return limpo;
+}
+
+function estadoCampanha(campanha: any): 'ativa' | 'pausada' | 'expirada' | 'esgotada' {
+  if (!campanha.ativo) return 'pausada';
+  if (campanha.resgatarAte && new Date(campanha.resgatarAte).getTime() < Date.now()) return 'expirada';
+  if ((campanha.vagasUsadas || 0) >= (campanha.vagasTotal || 0)) return 'esgotada';
+  return 'ativa';
+}
+
+function campanhaPublica(campanha: any) {
+  return {
+    codigo: campanha.codigo,
+    nome: campanha.nome,
+    dias: campanha.dias,
+    vagasTotal: campanha.vagasTotal,
+    vagasRestantes: Math.max(0, (campanha.vagasTotal || 0) - (campanha.vagasUsadas || 0)),
+    limitePacientes: campanha.limitePacientes ?? null,
+    recursos: campanha.recursos,
+    estado: estadoCampanha(campanha),
+    resgatarAte: campanha.resgatarAte || null
+  };
+}
+
+function campanhaAdmin(campanha: any) {
+  return {
+    ...campanhaPublica(campanha),
+    vagasUsadas: campanha.vagasUsadas || 0,
+    ativo: !!campanha.ativo,
+    criadoEm: campanha.criadoEm,
+    atualizadoEm: campanha.atualizadoEm
+  };
+}
+
+function inteiroEntre(valor: any, padrao: number, minimo: number, maximo: number): number {
+  const numero = Math.round(Number(valor));
+  if (!Number.isFinite(numero)) return padrao;
+  return Math.min(maximo, Math.max(minimo, numero));
+}
+
+// GET /api/convite/:codigo — dados públicos da campanha (sem e-mails)
+app.get('/api/convite/:codigo', async (req: Request, res: Response) => {
+  try {
+    exigirFirebaseAdmin();
+    const codigo = validarCodigoCampanha(req.params.codigo);
+    const snap = await dbAdminNomeado().collection(COLECAO_CAMPANHAS).doc(codigo).get();
+    if (!snap.exists) {
+      throw new ErroConvite(404, 'nao_encontrada', 'Este link de convite não existe ou foi removido.');
+    }
+    return res.json({ sucesso: true, campanha: campanhaPublica(snap.data()) });
+  } catch (erro) {
+    return responderErroConvite(res, erro, 'GET /api/convite/:codigo');
+  }
+});
+
+// POST /api/convite/:codigo/resgatar — resgate transacional (exige login)
+app.post('/api/convite/:codigo/resgatar', async (req: Request, res: Response) => {
+  try {
+    const usuario = await autenticarEstrito(req);
+    const codigo = validarCodigoCampanha(req.params.codigo);
+    if (ehAdminEmail(usuario.email)) {
+      throw new ErroConvite(403, 'admin', 'Contas de administrador já têm acesso total e não resgatam convites.');
+    }
+
+    const db = dbAdminNomeado();
+    const campanhaRef = db.collection(COLECAO_CAMPANHAS).doc(codigo);
+    const resgateRef = db.collection(COLECAO_RESGATES).doc(`${codigo}_${usuario.uid}`);
+    const usuarioRef = db.collection('usuarios_profissionais').doc(usuario.uid);
+
+    const resultado = await db.runTransaction(async (transacao) => {
+      const [campanhaSnap, resgateSnap, usuarioSnap] = await Promise.all([
+        transacao.get(campanhaRef),
+        transacao.get(resgateRef),
+        transacao.get(usuarioRef)
+      ]);
+
+      if (!campanhaSnap.exists) {
+        throw new ErroConvite(404, 'nao_encontrada', 'Este link de convite não existe ou foi removido.');
+      }
+      const campanha = campanhaSnap.data() as any;
+      const estado = estadoCampanha(campanha);
+      if (estado === 'pausada') {
+        throw new ErroConvite(409, 'campanha_pausada', 'Este convite está pausado no momento.');
+      }
+      if (estado === 'expirada') {
+        throw new ErroConvite(409, 'campanha_expirada', 'O prazo para resgatar este convite terminou.');
+      }
+      if (estado === 'esgotada') {
+        throw new ErroConvite(409, 'vagas_esgotadas', 'As vagas deste convite já foram todas preenchidas.');
+      }
+      if (resgateSnap.exists) {
+        throw new ErroConvite(409, 'ja_resgatou', 'Você já resgatou este convite com esta conta.');
+      }
+
+      const perfilAtual = usuarioSnap.exists ? (usuarioSnap.data() as any) : null;
+      if (perfilAtual && ehAdminEmail(perfilAtual.email)) {
+        throw new ErroConvite(403, 'admin', 'Contas de administrador já têm acesso total e não resgatam convites.');
+      }
+      // Não rebaixar quem já tem acesso vigente (pago ou outro convite)
+      const planoAtual = String(perfilAtual?.planoId || 'gratuito').toLowerCase();
+      const statusAtual = String(perfilAtual?.planoStatus || 'trial').toLowerCase();
+      const validadeAtual = perfilAtual?.planoValidade
+        ? new Date(perfilAtual.planoValidade).getTime()
+        : null;
+      const acessoVigente =
+        planoAtual !== 'gratuito' &&
+        (statusAtual === 'ativo' || statusAtual === 'trial') &&
+        (validadeAtual === null || validadeAtual > Date.now());
+      if (acessoVigente) {
+        if (perfilAtual?.planoMetodo === 'convite') {
+          throw new ErroConvite(
+            409,
+            'acesso_ativo',
+            `Você já tem um acesso gratuito ativo até ${new Date(validadeAtual as number).toLocaleDateString('pt-BR')}.`
+          );
+        }
+        throw new ErroConvite(
+          409,
+          'plano_pago_ativo',
+          'Você já tem um plano ativo. O convite não substitui sua assinatura atual.'
+        );
+      }
+
+      const agora = new Date();
+      const validade = new Date(agora.getTime() + campanha.dias * 24 * 60 * 60 * 1000);
+      const recursos = mesclarRecursos(CONFIG_PLANOS_PADRAO.degustacao.recursos, campanha.recursos);
+      const nome = perfilAtual?.nome || usuario.nome || 'Especialista em Tricologia';
+      const email = (perfilAtual?.email || usuario.email || '').toLowerCase();
+
+      transacao.set(resgateRef, {
+        codigo,
+        uid: usuario.uid,
+        nome,
+        email,
+        resgatadoEm: agora.toISOString(),
+        validade: validade.toISOString()
+      });
+      transacao.update(campanhaRef, {
+        vagasUsadas: (campanha.vagasUsadas || 0) + 1,
+        atualizadoEm: agora.toISOString()
+      });
+      transacao.set(
+        usuarioRef,
+        {
+          uid: usuario.uid,
+          nome,
+          email,
+          planoId: 'degustacao',
+          planoStatus: 'trial',
+          planoCiclo: 'mensal',
+          planoMetodo: 'convite',
+          planoIniciadoEm: agora.toISOString(),
+          planoValidade: validade.toISOString(),
+          campanhaCodigo: codigo,
+          planoLimitePacientes: campanha.limitePacientes ?? null,
+          planoRecursos: recursos,
+          createdAt: perfilAtual?.createdAt || agora.toISOString(),
+          updatedAt: agora.toISOString()
+        },
+        { merge: true }
+      );
+
+      return {
+        sucesso: true,
+        nomeCampanha: campanha.nome,
+        dias: campanha.dias,
+        validade: validade.toISOString(),
+        limitePacientes: campanha.limitePacientes ?? null,
+        recursos
+      };
+    });
+
+    return res.json(resultado);
+  } catch (erro) {
+    return responderErroConvite(res, erro, 'POST /api/convite/:codigo/resgatar');
+  }
+});
+
+// GET /api/admin/campanhas — lista campanhas (admin)
+app.get('/api/admin/campanhas', async (req: Request, res: Response) => {
+  try {
+    await autenticarAdminEstrito(req);
+    const snapshot = await dbAdminNomeado()
+      .collection(COLECAO_CAMPANHAS)
+      .orderBy('criadoEm', 'desc')
+      .limit(100)
+      .get();
+    const campanhas = snapshot.docs.map((documento) => campanhaAdmin(documento.data()));
+    return res.json({ sucesso: true, campanhas });
+  } catch (erro) {
+    return responderErroConvite(res, erro, 'GET /api/admin/campanhas');
+  }
+});
+
+// POST /api/admin/campanhas — cria campanha com código aleatório (admin)
+app.post('/api/admin/campanhas', async (req: Request, res: Response) => {
+  try {
+    const admin = await autenticarAdminEstrito(req);
+    const corpo = req.body || {};
+    const nome = String(corpo.nome || '').trim().slice(0, 120);
+    if (!nome) {
+      throw new ErroConvite(400, 'dados_invalidos', 'Dê um nome para a campanha.');
+    }
+    let resgatarAte: string | null = null;
+    if (corpo.resgatarAte) {
+      const data = new Date(corpo.resgatarAte);
+      if (!Number.isFinite(data.getTime())) {
+        throw new ErroConvite(400, 'dados_invalidos', 'Data limite para resgatar inválida.');
+      }
+      resgatarAte = data.toISOString();
+    }
+    const limitePacientes =
+      corpo.limitePacientes === null
+        ? null
+        : inteiroEntre(corpo.limitePacientes, 10, 0, 1000000);
+    const agora = new Date().toISOString();
+    const dadosBase = {
+      nome,
+      dias: inteiroEntre(corpo.dias, 7, 1, 365),
+      vagasTotal: inteiroEntre(corpo.vagasTotal, 15, 1, 10000),
+      vagasUsadas: 0,
+      limitePacientes,
+      recursos: mesclarRecursos(CONFIG_PLANOS_PADRAO.degustacao.recursos, corpo.recursos),
+      ativo: corpo.ativo !== false,
+      resgatarAte,
+      criadoEm: agora,
+      atualizadoEm: agora,
+      criadoPor: admin.email || admin.uid
+    };
+
+    const db = dbAdminNomeado();
+    for (let tentativa = 0; tentativa < 5; tentativa++) {
+      const codigo = randomBytes(9).toString('base64url');
+      try {
+        await db.collection(COLECAO_CAMPANHAS).doc(codigo).create({ ...dadosBase, codigo });
+        return res.status(201).json({
+          sucesso: true,
+          campanha: campanhaAdmin({ ...dadosBase, codigo })
+        });
+      } catch (erro: any) {
+        // Código repetido (improvável): tenta outro
+        if (erro?.code !== 6 && erro?.code !== 'already-exists') throw erro;
+      }
+    }
+    throw new ErroConvite(500, 'erro_servidor', 'Não foi possível gerar um código único. Tente novamente.');
+  } catch (erro) {
+    return responderErroConvite(res, erro, 'POST /api/admin/campanhas');
+  }
+});
+
+// POST /api/admin/campanhas/:codigo/ativo — pausar/reativar (admin)
+app.post('/api/admin/campanhas/:codigo/ativo', async (req: Request, res: Response) => {
+  try {
+    await autenticarAdminEstrito(req);
+    const codigo = validarCodigoCampanha(req.params.codigo);
+    const ativo = req.body?.ativo === true;
+    const ref = dbAdminNomeado().collection(COLECAO_CAMPANHAS).doc(codigo);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      throw new ErroConvite(404, 'nao_encontrada', 'Campanha não encontrada.');
+    }
+    await ref.update({ ativo, atualizadoEm: new Date().toISOString() });
+    const atualizado = await ref.get();
+    return res.json({ sucesso: true, campanha: campanhaAdmin(atualizado.data()) });
+  } catch (erro) {
+    return responderErroConvite(res, erro, 'POST /api/admin/campanhas/:codigo/ativo');
+  }
+});
+
+// GET /api/admin/campanhas/:codigo/resgates — quem resgatou (admin)
+app.get('/api/admin/campanhas/:codigo/resgates', async (req: Request, res: Response) => {
+  try {
+    await autenticarAdminEstrito(req);
+    const codigo = validarCodigoCampanha(req.params.codigo);
+    const snapshot = await dbAdminNomeado()
+      .collection(COLECAO_RESGATES)
+      .where('codigo', '==', codigo)
+      .get();
+    const resgates = snapshot.docs
+      .map((documento) => documento.data())
+      .sort((a: any, b: any) => String(b.resgatadoEm).localeCompare(String(a.resgatadoEm)));
+    return res.json({ sucesso: true, resgates });
+  } catch (erro) {
+    return responderErroConvite(res, erro, 'GET /api/admin/campanhas/:codigo/resgates');
+  }
+});
+
+// ============================================================================
 // ROTAS DE EXAMES LABORATORIAIS E LEITURA COM IA (/api/exames/*)
 // ============================================================================
 
@@ -1208,21 +1593,36 @@ app.post('/api/exames/transcrever-laudo', async (req: Request, res: Response) =>
     }
 
     // 2. Verificação de permissão do plano do usuário no servidor
+    // Perfil e configuração de planos vêm do banco nomeado (o mesmo do app),
+    // para respeitar expiração, config editável e snapshot de campanha.
     let planoUsuario = req.body.planoId || 'master';
     let statusUsuario = req.body.planoStatus || 'trial';
+    let perfilUsuario: any = null;
+    let configsPlanos: any = null;
 
     if (firebaseAdminInitialized) {
       try {
-        const userDoc = await getAdminFirestore().collection('usuarios_profissionais').doc(usuario.uid).get();
+        const db = dbAdminNomeado();
+        const [userDoc, configsSnap] = await Promise.all([
+          db.collection('usuarios_profissionais').doc(usuario.uid).get(),
+          db.collection('configuracoes_planos').get()
+        ]);
         if (userDoc.exists) {
-          const uData = userDoc.data();
-          if (uData?.planoId) planoUsuario = uData.planoId;
-          if (uData?.planoStatus) statusUsuario = uData.planoStatus;
+          perfilUsuario = userDoc.data();
+          if (perfilUsuario?.planoId) planoUsuario = perfilUsuario.planoId;
+          if (perfilUsuario?.planoStatus) statusUsuario = perfilUsuario.planoStatus;
         }
+        const parciais: Record<string, unknown> = {};
+        configsSnap.forEach((documento) => { parciais[documento.id] = documento.data(); });
+        configsPlanos = mesclarConfigsPlanos(parciais);
       } catch (e) {
-        console.warn('Aviso ao consultar perfil do usuário no Firestore:', e);
+        console.warn('Aviso ao consultar perfil/config de planos no Firestore:', e);
       }
     }
+    const opcoesGate = {
+      usuario: perfilUsuario || { planoId: planoUsuario, planoStatus: statusUsuario, email: usuario.email },
+      configs: configsPlanos
+    };
 
     const ehAdmin = ehAdminEmail(usuario.email);
     if (ehAdmin) {
@@ -1230,16 +1630,16 @@ app.post('/api/exames/transcrever-laudo', async (req: Request, res: Response) =>
       statusUsuario = 'ativo';
     }
 
-    if (!ehAdmin && !temPermissaoExamesIa(planoUsuario, statusUsuario, usuario.email)) {
+    if (!ehAdmin && !temPermissaoExamesIa(planoUsuario, statusUsuario, usuario.email, opcoesGate)) {
       return res.status(403).json({
         sucesso: false,
-        erro: 'A transcrição automática por IA é exclusiva a partir do Plano Master. Faça upgrade para desbloquear.'
+        erro: 'A leitura de laudos por IA não está incluída no seu plano atual (ou o plano expirou). Faça upgrade para desbloquear.'
       });
     }
 
     // 3. Verificação de limite mensal de uso
     const mesAtual = new Date().toISOString().substring(0, 7);
-    const limite = ehAdmin ? 9999 : obterLimiteMensalIa(planoUsuario, statusUsuario, usuario.email);
+    const limite = ehAdmin ? 9999 : obterLimiteMensalIa(planoUsuario, statusUsuario, usuario.email, opcoesGate);
     const usado = await obterUsoMensal(usuario.uid, mesAtual);
 
     if (!ehAdmin && limite > 0 && usado >= limite) {

@@ -22,6 +22,7 @@ import { recuperarImagensLegadas, obterTodasImagens, sincronizarComFirebase } fr
 import { obterCasosAtlas, sincronizarCasosComFirestore } from '../services/casosAtlasService';
 import { useAuth } from '../context/AuthContext';
 import { temAcessoAtlas } from '../types/assinatura';
+import { useConfigPlanos } from '../services/configPlanosService';
 
 interface AtlasGridViewProps {
   onSelecionarCaso: (casoId: string) => void;
@@ -43,7 +44,8 @@ export const AtlasGridView: React.FC<AtlasGridViewProps> = ({
   onNavegarParaPlanos
 }) => {
   const { usuarioAtual } = useAuth();
-  const temAcesso = temAcessoAtlas(usuarioAtual);
+  const { configs: configsPlanos } = useConfigPlanos();
+  const temAcesso = temAcessoAtlas(usuarioAtual, configsPlanos);
 
   const [casosAtivos, setCasosAtivos] = useState<CasoAtlas[]>(() => obterCasosAtlas());
   const [categoriaAtiva, setCategoriaAtiva] = useState<string>('Todas');

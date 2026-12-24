@@ -78,6 +78,7 @@ import { HistoricoClinicoView } from './HistoricoClinicoView';
 import { ComparadorPacienteView } from './ComparadorPacienteView';
 import { FichaAvaliacaoCapilarWizard } from './FichaAvaliacaoCapilarWizard';
 import { obterLimitePacientes, usuarioPodeInserirDados } from '../types/assinatura';
+import { useConfigPlanos } from '../services/configPlanosService';
 
 interface PacientesViewProps {
   onIniciarCapturaPaciente: (paciente: Paciente) => void;
@@ -129,7 +130,8 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
   abaInicial
 }) => {
   const { usuarioAtual } = useAuth();
-  const temPermissaoPortal = profissionalTemAcessoPortal(usuarioAtual);
+  const { configs: configsPlanos } = useConfigPlanos();
+  const temPermissaoPortal = profissionalTemAcessoPortal(usuarioAtual, configsPlanos);
   const [pacientes, setPacientes] = useState<Paciente[]>([]);
   const [pacienteSelecionadoId, setPacienteSelecionadoId] = useState<string | null>(pacienteAtivoId || null);
   const [consultasPaciente, setConsultasPaciente] = useState<ConsultaRegistro[]>([]);
@@ -552,7 +554,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
       setModalLimitePlanoAberto(true);
       return;
     }
-    const limite = obterLimitePacientes(usuarioAtual);
+    const limite = obterLimitePacientes(usuarioAtual, configsPlanos);
     if (pacientes.length >= limite) {
       setModalLimitePlanoAberto(true);
       return;
@@ -595,7 +597,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
     }
 
     const foiCriacao = !pacienteEmEdicao;
-    if (foiCriacao && pacientes.length >= obterLimitePacientes(usuarioAtual)) {
+    if (foiCriacao && pacientes.length >= obterLimitePacientes(usuarioAtual, configsPlanos)) {
       mostrarAlerta('erro', 'Limite de pacientes do seu plano atingido.');
       setModalLimitePlanoAberto(true);
       return;

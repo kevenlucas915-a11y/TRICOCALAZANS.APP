@@ -21,7 +21,15 @@ import { getConsultasMarcadasHoje, updateStatusAgendamento } from './services/ag
 import { Agendamento, StatusAgendamento } from './types/agendamento';
 import { Paciente, ConsultaRegistro } from './types/paciente';
 import { usuarioEhAdmin } from './utils/fotosNuvem';
-import { temAcessoAtlas, obterRotuloPlano } from './types/assinatura';
+import { temAcessoAtlas, obterRotuloPlano, planoExpirado } from './types/assinatura';
+import { useConfigPlanos } from './services/configPlanosService';
+import {
+  obterConvitePendente,
+  limparConvitePendente,
+  resgatarConvite,
+  ErroCampanha,
+  ERROS_DEFINITIVOS_CONVITE
+} from './services/campanhasService';
 import { PortalPacienteView } from './components/PortalPacienteView';
 import { FluxoClinicoStepper } from './components/FluxoClinicoStepper';
 import { ModalFechamentoConsulta } from './components/ModalFechamentoConsulta';
@@ -59,6 +67,8 @@ import {
 } from 'lucide-react';
 import { ModalConfigurarStripe } from './components/ModalConfigurarStripe';
 import { ModalConfigurarIndicacoes } from './components/ModalConfigurarIndicacoes';
+import { ModalConfigurarPlanos } from './components/ModalConfigurarPlanos';
+import { ConviteView } from './components/ConviteView';
 import { ModalIndiqueGanhe } from './components/ModalIndiqueGanhe';
 import { 
   useBackHandler, 
@@ -68,15 +78,26 @@ import {
   obterTelaDoPath
 } from './utils/navigationHistory';
 
-type TelaAtiva = 'atlas' | 'caso' | 'achados' | 'comparador' | 'captura' | 'pacientes' | 'painel' | 'login' | 'perfil' | 'anamnese' | 'calendario' | 'planos' | 'area-do-cliente';
+type TelaAtiva = 'atlas' | 'caso' | 'achados' | 'comparador' | 'captura' | 'pacientes' | 'painel' | 'login' | 'perfil' | 'anamnese' | 'calendario' | 'planos' | 'area-do-cliente' | 'convite';
 
 export default function App() {
   const { theme, isDark, toggleTheme } = useTheme();
-  const { usuarioAtual, estaAutenticado, logout, atualizarAssinatura } = useAuth();
-  const usuarioTemAtlas = temAcessoAtlas(usuarioAtual);
+  const { usuarioAtual, estaAutenticado, logout, atualizarAssinatura, recarregarPerfil } = useAuth();
+  const { configs: configsPlanos } = useConfigPlanos();
+  const usuarioTemAtlas = temAcessoAtlas(usuarioAtual, configsPlanos);
+  const [codigoConvite, setCodigoConvite] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const match = window.location.pathname.match(/^\/convite\/([^/]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  });
   const [telaAtiva, setTelaAtiva] = useState<TelaAtiva>(() => {
     if (typeof window !== 'undefined') {
       const pathname = window.location.pathname;
+
+      // 0. Link único de campanha (/convite/{codigo}) é público
+      if (/^\/convite\/[^/]+/.test(pathname)) {
+        return 'convite';
+      }
 
       // 1. Checa rotas diretas com barramento de URL (ex: /planos, /vendas, /area-do-cliente)
       const telaPeloPath = obterTelaDoPath(pathname);
@@ -131,7 +152,7 @@ export default function App() {
 
   // Salvar última tela aberta no localStorage
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.localStorage && estaAutenticado && telaAtiva !== 'area-do-cliente') {
+    if (typeof window !== 'undefined' && window.localStorage && estaAutenticado && telaAtiva !== 'area-do-cliente' && telaAtiva !== 'convite') {
       window.localStorage.setItem('trico_ultima_tela_v1', telaAtiva);
     }
   }, [telaAtiva, estaAutenticado]);
@@ -140,6 +161,12 @@ export default function App() {
   useEffect(() => {
     const handleUrlChange = () => {
       if (typeof window !== 'undefined') {
+        const matchConvite = window.location.pathname.match(/^\/convite\/([^/]+)/);
+        if (matchConvite) {
+          setCodigoConvite(decodeURIComponent(matchConvite[1]));
+          setTelaAtiva('convite');
+          return;
+        }
         const telaPeloPath = obterTelaDoPath(window.location.pathname);
         if (telaPeloPath) {
           setTelaAtiva(telaPeloPath as TelaAtiva);
@@ -152,6 +179,9 @@ export default function App() {
 
   const [gerenciadorImagensAberto, setGerenciadorImagensAberto] = useState<boolean>(false);
   const [modalConfigIndicacoesAberto, setModalConfigIndicacoesAberto] = useState<boolean>(false);
+  const [modalConfigPlanosAberto, setModalConfigPlanosAberto] = useState<boolean>(false);
+  const [toastConvite, setToastConvite] = useState<{ tipo: 'sucesso' | 'info'; texto: string } | null>(null);
+  const resgatePendenteRef = useRef<string | null>(null);
   const [modalIndiqueGanheAberto, setModalIndiqueGanheAberto] = useState<boolean>(false);
 
   // Monitoramento em tempo real do status de administrador (sem recarregar a página)
@@ -187,6 +217,7 @@ export default function App() {
   // Inicializar estado raiz no histórico do navegador com o barramento limpo de URL
   useEffect(() => {
     if (typeof window !== 'undefined' && window.history) {
+      if (telaAtiva === 'convite') return;
       if (!window.history.state || !window.history.state.tela) {
         const pathAtual = obterPathDaTela(telaAtiva);
         const search = window.location.search || '';
@@ -374,6 +405,34 @@ export default function App() {
   const [modalStripeAbertoGlobal, setModalStripeAbertoGlobal] = useState(false);
   const [toastStripeMensagem, setToastStripeMensagem] = useState<{ tipo: 'sucesso' | 'info'; texto: string } | null>(null);
 
+  // Resgatar convite pendente após login/cadastro/Google (link de campanha)
+  useEffect(() => {
+    if (!estaAutenticado || !usuarioAtual || telaAtiva === 'convite') return;
+    const codigoPendente = obterConvitePendente();
+    if (!codigoPendente) return;
+    const chave = `${codigoPendente}:${usuarioAtual.uid}`;
+    if (resgatePendenteRef.current === chave) return;
+    resgatePendenteRef.current = chave;
+    resgatarConvite(codigoPendente)
+      .then(async (resultado) => {
+        limparConvitePendente();
+        try { await recarregarPerfil(); } catch {}
+        setToastConvite({
+          tipo: 'sucesso',
+          texto: `Acesso liberado por ${resultado.dias} dias (${resultado.nomeCampanha}), válido até ${new Date(resultado.validade).toLocaleDateString('pt-BR')}.`
+        });
+        setTimeout(() => setToastConvite(null), 9000);
+      })
+      .catch((erro: any) => {
+        const codigoErro = erro instanceof ErroCampanha ? erro.codigoErro : 'erro_servidor';
+        if (ERROS_DEFINITIVOS_CONVITE.has(codigoErro)) {
+          limparConvitePendente();
+          setToastConvite({ tipo: 'info', texto: erro?.message || 'Não foi possível resgatar o convite.' });
+          setTimeout(() => setToastConvite(null), 9000);
+        }
+      });
+  }, [estaAutenticado, usuarioAtual?.uid, telaAtiva]);
+
   // Monitorar retorno de checkout da Stripe (?stripe_status=sucesso ou ?stripe_status=cancelado)
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -518,6 +577,20 @@ export default function App() {
   };
 
   const casoAtual = CASOS_ATLAS.find(c => c.id === casoSelecionadoId);
+
+  // PÁGINA PÚBLICA DO LINK ÚNICO DE CAMPANHA (/convite/{codigo})
+  if (telaAtiva === 'convite' && codigoConvite) {
+    return (
+      <div className={`min-h-screen ${isDark ? 'dark bg-[#030e0d]' : 'bg-slate-50'}`}>
+        <ConviteView
+          codigo={codigoConvite}
+          onEntrar={() => navegarPara('login')}
+          onIrParaPainel={() => navegarPara('painel')}
+          onNavegarParaPlanos={() => navegarPara('planos')}
+        />
+      </div>
+    );
+  }
 
   // Se estiver na Área do Cliente (Portal do Paciente - SÓ LEITURA)
   if (telaAtiva === 'area-do-cliente') {
@@ -1037,6 +1110,23 @@ export default function App() {
                   Kiwify
                 </span>
               </button>
+
+              {/* Item 3: Configurações de Planos e Links de Acesso (Exclusivo Administrador) */}
+              <button
+                onClick={() => {
+                  setModalConfigPlanosAberto(true);
+                  setMenuMobileAberto(false);
+                }}
+                className="w-full text-left px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-teal-950 dark:hover:text-white hover:bg-white/60 dark:hover:bg-white/[0.08] transition-all group"
+              >
+                <div className="flex items-center gap-3">
+                  <Settings className="w-4 h-4 shrink-0 text-teal-600 dark:text-teal-400 group-hover:scale-105 transition-transform" />
+                  <span>Configurações de Planos</span>
+                </div>
+                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-teal-500/10 text-teal-800 dark:text-teal-300">
+                  Admin
+                </span>
+              </button>
             </div>
           )}
         </div>
@@ -1360,6 +1450,29 @@ export default function App() {
           </div>
         )}
 
+        {/* BANNER DE PLANO EXPIRADO (dados preservados, novos registros bloqueados) */}
+        {estaAutenticado && !ehAdmin && planoExpirado(usuarioAtual) && (
+          <div className="bg-gradient-to-r from-rose-500/15 via-amber-500/10 to-teal-500/10 border-b border-rose-500/30 px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-slate-800 dark:text-slate-200 min-w-0">
+              <Bell className="w-4 h-4 text-rose-500 shrink-0" />
+              <span className="truncate sm:whitespace-normal">
+                <strong>Seu plano expirou{usuarioAtual?.planoValidade ? ` em ${new Date(usuarioAtual.planoValidade).toLocaleDateString('pt-BR')}` : ''}.</strong>{' '}
+                Seus pacientes e registros continuam aqui para consulta, mas novos cadastros estão pausados até renovar.
+              </span>
+            </div>
+            <button
+              onClick={() => {
+                navegarPara('planos');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="shrink-0 px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <span>Renovar plano</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* BARRA DO FLUXO CLÍNICO GUIADO (PASSO 1: PACIENTE -> PASSO 2: ANAMNESE -> PASSO 3: TRICOSCOPIA) */}
         {estaAutenticado && (['pacientes', 'anamnese', 'captura'].includes(telaAtiva) || pacienteAtivoAtendimento !== null) && (
           <FluxoClinicoStepper
@@ -1586,6 +1699,36 @@ export default function App() {
           isOpen={modalConfigIndicacoesAberto}
           onClose={() => setModalConfigIndicacoesAberto(false)}
         />
+      )}
+
+      {/* Modal de Configurações de Planos e Links de Acesso (Apenas Administrador) */}
+      {ehAdmin && (
+        <ModalConfigurarPlanos
+          isOpen={modalConfigPlanosAberto}
+          onClose={() => setModalConfigPlanosAberto(false)}
+        />
+      )}
+
+      {/* Toast do resgate de convite de campanha */}
+      {toastConvite && (
+        <div className="fixed bottom-6 right-6 z-50 max-w-md animate-bounce-subtle">
+          <div className={`p-4 rounded-2xl shadow-2xl flex items-center justify-between gap-3 text-xs font-semibold ${
+            toastConvite.tipo === 'sucesso'
+              ? 'bg-emerald-600 text-white shadow-emerald-700/30'
+              : 'bg-slate-800 text-white shadow-slate-900/30'
+          }`}>
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>{toastConvite.texto}</span>
+            </div>
+            <button
+              onClick={() => setToastConvite(null)}
+              className="p-1 hover:bg-white/20 rounded-lg text-white shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Modal Global do Programa Indique & Ganhe (Todos os Usuários) */}

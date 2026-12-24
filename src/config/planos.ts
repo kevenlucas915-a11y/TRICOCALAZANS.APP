@@ -1,21 +1,29 @@
 import { ehAdminEmail } from './admins';
 import { usuarioEhAdmin } from '../utils/fotosNuvem';
+import {
+  ConfigsPlanos,
+  limiteIaDoUsuario,
+  planoExpirado,
+  recursoLiberado
+} from './configPlanosBase';
 
 /**
- * Configurações de acesso e limites para a funcionalidade de Exames Laboratoriais e IA.
+ * Acesso e limites da funcionalidade de Exames Laboratoriais e IA.
+ * Os valores vêm da configuração editável de planos
+ * (configuracoes_planos no Firestore, padrões em configPlanosBase)
+ * e do snapshot da campanha de convite, quando houver.
  */
 
-// Plano mínimo para lançamento manual e visualização da tabela de exames
-// Pro, Master, Anual ou Mensal (conforme mapeamento do sistema)
+// Plano mínimo histórico para lançamento manual (mantido para referência)
 export const PLANO_MINIMO_EXAMES_MANUAL = 'pro';
 
-// Plano mínimo liberado para uso do transcriptor de laudos por IA (fácil de trocar)
+// Plano mínimo histórico para o transcriptor de laudos por IA
 export const PLANO_MINIMO_IA = 'master';
 
-// Limite mensal de leituras de laudo por IA
+// Limites mensais históricos de leituras de laudo por IA (padrões atuais)
 export const LIMITES_MENSAIS_IA: Record<string, number> = {
   master: 40,
-  anual: 40,      // No fluxo comercial do app, o plano anual equivale ao pacote completo (Master)
+  anual: 40,
   pro: 0,
   mensal: 0,
   gratuito: 0,
@@ -25,46 +33,67 @@ export const LIMITES_MENSAIS_IA: Record<string, number> = {
 // Tolerância percentual configurável para o status "Próximo do limite" (10% padrão)
 export const PERCENTUAL_PROXIMO_LIMITE = 10;
 
-// Hierarquia de planos para comparação
-const HIERARQUIA_PLANOS: Record<string, number> = {
-  starter: 0,
-  gratuito: 0,
-  pro: 1,
-  mensal: 1,
-  master: 2,
-  anual: 2
-};
+export interface OpcoesGateExames {
+  /** Perfil completo (necessário para expiração e snapshot da campanha). */
+  usuario?: any;
+  /** Configuração editável de planos já carregada. */
+  configs?: ConfigsPlanos | null;
+}
+
+function montarUsuario(planoId?: string, status?: string, email?: string, opcoes?: OpcoesGateExames): any {
+  if (opcoes?.usuario) return opcoes.usuario;
+  return { planoId, planoStatus: status, email };
+}
+
+function statusPermiteUso(usuario: any): boolean {
+  if (planoExpirado(usuario)) return false;
+  const status = String(usuario?.planoStatus || 'trial').toLowerCase().trim();
+  return status === 'ativo' || status === 'trial';
+}
 
 /**
  * Verifica se o usuário tem permissão para a aba de Exames (manual / tabela)
  */
-export function temPermissaoExamesManual(planoId?: string, status?: string, email?: string): boolean {
+export function temPermissaoExamesManual(
+  planoId?: string,
+  status?: string,
+  email?: string,
+  opcoes?: OpcoesGateExames
+): boolean {
   if (usuarioEhAdmin() || ehAdminEmail(email)) return true;
-  if (!planoId || planoId === 'gratuito' || planoId === 'degustacao') return false;
-  if (status === 'trial') return true;
-  const nivel = HIERARQUIA_PLANOS[planoId.toLowerCase()] ?? 0;
-  const nivelExigido = HIERARQUIA_PLANOS[PLANO_MINIMO_EXAMES_MANUAL] ?? 1;
-  return nivel >= nivelExigido;
+  const usuario = montarUsuario(planoId, status, email, opcoes);
+  if (!usuario.planoId || usuario.planoId === 'gratuito') return false;
+  if (!statusPermiteUso(usuario)) return false;
+  return recursoLiberado(usuario, 'examesManual', opcoes?.configs);
 }
 
 /**
  * Verifica se o usuário tem permissão para a leitura de laudos com IA
  */
-export function temPermissaoExamesIa(planoId?: string, status?: string, email?: string): boolean {
+export function temPermissaoExamesIa(
+  planoId?: string,
+  status?: string,
+  email?: string,
+  opcoes?: OpcoesGateExames
+): boolean {
   if (usuarioEhAdmin() || ehAdminEmail(email)) return true;
-  if (!planoId || planoId === 'gratuito' || planoId === 'degustacao') return false;
-  if (status === 'trial') return true;
-  const nivel = HIERARQUIA_PLANOS[planoId.toLowerCase()] ?? 0;
-  const nivelExigido = HIERARQUIA_PLANOS[PLANO_MINIMO_IA] ?? 2;
-  return nivel >= nivelExigido;
+  const usuario = montarUsuario(planoId, status, email, opcoes);
+  if (!usuario.planoId || usuario.planoId === 'gratuito') return false;
+  if (!statusPermiteUso(usuario)) return false;
+  return recursoLiberado(usuario, 'examesIa', opcoes?.configs);
 }
 
 /**
  * Retorna o limite mensal de transcrições por IA
  */
-export function obterLimiteMensalIa(planoId?: string, status?: string, email?: string): number {
+export function obterLimiteMensalIa(
+  planoId?: string,
+  status?: string,
+  email?: string,
+  opcoes?: OpcoesGateExames
+): number {
   if (usuarioEhAdmin() || ehAdminEmail(email)) return 9999;
-  if (!planoId || planoId === 'gratuito' || planoId === 'degustacao') return 0;
-  if (status === 'trial') return 40;
-  return LIMITES_MENSAIS_IA[planoId.toLowerCase()] ?? 0;
+  const usuario = montarUsuario(planoId, status, email, opcoes);
+  if (!usuario.planoId || usuario.planoId === 'gratuito') return 0;
+  return limiteIaDoUsuario(usuario, opcoes?.configs);
 }

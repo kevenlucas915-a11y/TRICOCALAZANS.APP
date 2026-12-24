@@ -16,6 +16,8 @@ import { auth, db } from '../firebase';
 import { UsuarioProfissional } from '../types/usuario';
 import { PlanoId, CicloCobranca, MetodoPagamento } from '../types/assinatura';
 import { ehAdminEmail } from '../config/admins';
+import { ehPlanoConfiguravel, planoExpirado } from '../config/configPlanosBase';
+import { obterConfigPlanosCache } from '../services/configPlanosService';
 
 const LOCAL_STORAGE_AUTH_KEY = 'trico_auth_user_active_v1';
 
@@ -37,6 +39,7 @@ interface AuthContextType {
   cadastrarComEmailESenha: (dados: CadastroProfissionalDTO) => Promise<UsuarioProfissional>;
   loginComGoogle: () => Promise<UsuarioProfissional>;
   atualizarPerfil: (dados: Partial<UsuarioProfissional>) => Promise<void>;
+  recarregarPerfil: () => Promise<UsuarioProfissional | null>;
   atualizarAssinatura: (planoId: PlanoId, ciclo: CicloCobranca, metodo: MetodoPagamento) => Promise<void>;
   alterarSenha: (novaSenha: string) => Promise<{ sucesso: boolean; mensagem: string }>;
   enviarEmailRedefinicao: (email: string) => Promise<{ sucesso: boolean; mensagem: string }>;
@@ -83,6 +86,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         window.localStorage.removeItem(LOCAL_STORAGE_AUTH_KEY);
       }
     }
+  };
+
+  // Plano vencido: marca planoStatus='expirado' no banco e no estado local,
+  // sem apagar planoId/validade nem os dados. Renovação (webhook) volta
+  // para 'ativo' com validade futura e reativa o acesso.
+  const aplicarExpiracao = async (perfil: UsuarioProfissional): Promise<UsuarioProfissional> => {
+    if (!planoExpirado(perfil) || perfil.planoStatus === 'expirado') return perfil;
+    const atualizado: UsuarioProfissional = {
+      ...perfil,
+      planoStatus: 'expirado',
+      updatedAt: new Date().toISOString()
+    };
+    try {
+      await setDoc(
+        doc(db, 'usuarios_profissionais', perfil.uid),
+        { planoStatus: 'expirado', updatedAt: atualizado.updatedAt },
+        { merge: true }
+      );
+    } catch (err) {
+      // Os gates já bloqueiam pela validade; a persistência é o registro.
+      console.warn('Não foi possível registrar a expiração do plano no banco:', err);
+    }
+    return atualizado;
   };
 
   // Monitorar Firebase Auth para garantir que apenas a sessão do usuário autenticado seja mantida
@@ -153,7 +179,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 await setDoc(docRef, { planoId: 'gratuito', planoCiclo: 'mensal' }, { merge: true });
               } catch {}
             }
-            salvarUsuarioLocal(data);
+            salvarUsuarioLocal(await aplicarExpiracao(data));
           } else {
             // Perfil inicial no Firestore vinculado estritamente ao UID do usuário autenticado
             const agora = new Date();
@@ -181,7 +207,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               updatedAt: agora.toISOString()
             };
             await setDoc(docRef, novoPerfil);
-            salvarUsuarioLocal(novoPerfil);
+            salvarUsuarioLocal(await aplicarExpiracao(novoPerfil));
           }
         } catch (err) {
           console.warn('Aviso ao sincronizar perfil do Firestore:', err);
@@ -309,6 +335,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
+      perfil = await aplicarExpiracao(perfil);
       salvarUsuarioLocal(perfil);
       setCarregandoAuth(false);
       return perfil;
@@ -379,9 +406,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.warn('Aviso ao sincronizar perfil cadastrado no Firestore:', firestoreErr);
       }
 
-      salvarUsuarioLocal(novoPerfil);
+      const perfilFinal = await aplicarExpiracao(novoPerfil);
+      salvarUsuarioLocal(perfilFinal);
       setCarregandoAuth(false);
-      return novoPerfil;
+      return perfilFinal;
     } catch (error) {
       setCarregandoAuth(false);
       throw error;
@@ -474,6 +502,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
+      perfil = await aplicarExpiracao(perfil);
       salvarUsuarioLocal(perfil);
       setCarregandoAuth(false);
       return perfil;
@@ -498,7 +527,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     // Grava só os campos aceitos pelas regras do Firestore (whitelist de
-    // isValidUsuarioProfissional), sem valores undefined.
+    // isValidUsuarioProfissional), sem valores undefined. Os campos da
+    // campanha (campanhaCodigo/planoLimitePacientes/planoRecursos) ficam
+    // fora de propósito: quem grava é o servidor, no resgate do convite.
     const camposPermitidos: (keyof UsuarioProfissional)[] = [
       'uid', 'papel', 'nome', 'email', 'telefone', 'endereco', 'nomeDoEspaco',
       'titulo', 'registro', 'clinica', 'fotoUrl', 'logoClinicaUrl',
@@ -524,7 +555,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const atualizarAssinatura = async (planoId: PlanoId, ciclo: CicloCobranca, metodo: MetodoPagamento): Promise<void> => {
     const agora = new Date();
     const validade = new Date(agora);
-    if (ciclo === 'anual') {
+    if (ehPlanoConfiguravel(planoId)) {
+      // Dias de validade definidos pelo admin em Configurações de Planos
+      const dias = obterConfigPlanosCache().configs[planoId].diasValidade;
+      validade.setDate(validade.getDate() + dias);
+    } else if (ciclo === 'anual') {
       validade.setFullYear(validade.getFullYear() + 1);
     } else {
       validade.setMonth(validade.getMonth() + 1);
@@ -538,6 +573,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       planoIniciadoEm: agora.toISOString(),
       planoValidade: validade.toISOString()
     });
+  };
+
+  // 4.2 Recarregar o perfil do banco (ex.: após resgatar link de campanha)
+  const recarregarPerfil = async (): Promise<UsuarioProfissional | null> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) return usuarioAtual;
+    const docSnap = await getDoc(doc(db, 'usuarios_profissionais', fbUser.uid));
+    if (!docSnap.exists()) return usuarioAtual;
+    const perfil = await aplicarExpiracao(docSnap.data() as UsuarioProfissional);
+    salvarUsuarioLocal(perfil);
+    return perfil;
   };
 
   // 5. Alterar Senha
@@ -618,6 +664,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cadastrarComEmailESenha,
         loginComGoogle,
         atualizarPerfil,
+        recarregarPerfil,
         atualizarAssinatura,
         alterarSenha,
         enviarEmailRedefinicao,

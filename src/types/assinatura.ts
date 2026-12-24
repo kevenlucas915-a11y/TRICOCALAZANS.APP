@@ -4,7 +4,7 @@ export type CicloCobranca = 'mensal' | 'anual';
 
 export type StatusAssinatura = 'ativo' | 'trial' | 'cancelado' | 'expirado';
 
-export type MetodoPagamento = 'pix' | 'cartao' | 'boleto' | 'kiwify' | 'stripe' | 'admin_vitalicio';
+export type MetodoPagamento = 'pix' | 'cartao' | 'boleto' | 'kiwify' | 'stripe' | 'admin_vitalicio' | 'convite';
 
 export const LINKS_KIWIFY = {
   degustacao: 'https://pay.kiwify.com.br/ltmVSfe',
@@ -162,19 +162,35 @@ export const PLANOS_DISPONIVEIS: PlanoConfig[] = [
 
 import { ehAdminEmail } from '../config/admins';
 import { usuarioEhAdmin } from '../utils/fotosNuvem';
+import {
+  ConfigsPlanos,
+  limitePacientesDoUsuario,
+  planoExpirado,
+  recursoLiberado
+} from '../config/configPlanosBase';
 
-export function temAcessoAtlas(usuario: any): boolean {
+export type {
+  ConfigPlano,
+  ConfigsPlanos,
+  PlanoIdConfiguravel,
+  RecursosPlano
+} from '../config/configPlanosBase';
+export {
+  CONFIG_PLANOS_PADRAO,
+  PLANOS_CONFIGURAVEIS,
+  planoExpirado
+} from '../config/configPlanosBase';
+
+export function temAcessoAtlas(usuario: any, configs?: ConfigsPlanos | null): boolean {
   if (usuarioEhAdmin()) return true;
   if (!usuario) return false;
   // Administradores possuem acesso total irrestrito ao Atlas Clínico
   if (ehAdminEmail(usuario.email)) return true;
-  const plano = String(usuario.planoId || '').toLowerCase().trim();
-  // Plano degustação e plano gratuito possuem acesso totalmente bloqueado ao Atlas Clínico
-  if (!plano || plano === 'degustacao' || plano === 'gratuito') return false;
-  const planosPermitidos = ['mensal', 'anual', 'pro', 'master'];
-  if (!planosPermitidos.includes(plano)) return false;
+  // Plano vencido perde o Atlas mesmo se o status ainda disser "ativo"
+  if (planoExpirado(usuario)) return false;
   const status = usuario.planoStatus || 'trial';
-  return status === 'ativo' || status === 'trial';
+  if (status !== 'ativo' && status !== 'trial') return false;
+  return recursoLiberado(usuario, 'atlas', configs);
 }
 
 export function usuarioPodeInserirDados(usuario: any): boolean {
@@ -185,20 +201,18 @@ export function usuarioPodeInserirDados(usuario: any): boolean {
   // Modo gratuito/demonstração: pode navegar por todas as telas para entender como funciona,
   // mas não pode inserir nem salvar informações (prontuários, laudos, fotos, agendamentos).
   if (usuario.planoId === 'gratuito') return false;
+  // Plano vencido: dados existentes continuam visíveis, mas nada novo é salvo
+  if (planoExpirado(usuario)) return false;
   const status = usuario.planoStatus || 'trial';
   return status === 'ativo' || status === 'trial';
 }
 
-export function obterLimitePacientes(usuario: any): number {
+export function obterLimitePacientes(usuario: any, configs?: ConfigsPlanos | null): number {
   if (usuarioEhAdmin()) return Infinity;
   if (!usuario) return 0;
   // Administradores possuem capacidade ilimitada de pacientes
   if (ehAdminEmail(usuario.email)) return Infinity;
-  // Modo gratuito: 0 pacientes (não pode criar novos pacientes)
-  if (usuario.planoId === 'gratuito') return 0;
-  // Plano Degustação: exatamente 1 paciente
-  if (usuario.planoId === 'degustacao') return 1;
-  return Infinity;
+  return limitePacientesDoUsuario(usuario, configs);
 }
 
 export function obterRotuloPlano(planoId?: string, email?: string): string {

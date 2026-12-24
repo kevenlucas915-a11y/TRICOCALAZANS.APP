@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { temAcessoAtlas, obterLimitePacientes, usuarioPodeInserirDados } from '../types/assinatura';
+import { useConfigPlanos } from '../services/configPlanosService';
 import { Paciente, ConsultaRegistro } from '../types/paciente';
 import { listPacientes, getConsultasDoPaciente, savePaciente } from '../services/pacientes';
 import { listAgendamentos } from '../services/agendamentoService';
@@ -60,7 +61,8 @@ export const PainelUsuarioView: React.FC<PainelUsuarioViewProps> = ({
   onSelecionarCasoAtlas
 }) => {
   const { usuarioAtual, atualizarPerfil } = useAuth();
-  const temAcesso = temAcessoAtlas(usuarioAtual);
+  const { configs: configsPlanos } = useConfigPlanos();
+  const temAcesso = temAcessoAtlas(usuarioAtual, configsPlanos);
   const [pacientesDoUsuario, setPacientesDoUsuario] = useState<Paciente[]>([]);
   const [consultasRecentes, setConsultasRecentes] = useState<ConsultaRegistro[]>([]);
   const [sessoesDoUsuario, setSessoesDoUsuario] = useState<Session[]>([]);
@@ -163,7 +165,7 @@ export const PainelUsuarioView: React.FC<PainelUsuarioViewProps> = ({
       return;
     }
 
-    if (pacientesDoUsuario.length >= obterLimitePacientes(usuarioAtual)) {
+    if (pacientesDoUsuario.length >= obterLimitePacientes(usuarioAtual, configsPlanos)) {
       alert('Limite de pacientes atingido. Conclua ou faça upgrade do seu plano para cadastrar pacientes ilimitados.');
       setModalNovoPaciente(false);
       onNavegarPara('planos');
@@ -340,7 +342,7 @@ export const PainelUsuarioView: React.FC<PainelUsuarioViewProps> = ({
                 onNavegarPara('planos');
                 return;
               }
-              if (pacientesDoUsuario.length >= obterLimitePacientes(usuarioAtual)) {
+              if (pacientesDoUsuario.length >= obterLimitePacientes(usuarioAtual, configsPlanos)) {
                 alert('Limite de pacientes atingido. Conclua ou faça upgrade do seu plano para cadastrar pacientes ilimitados.');
                 onNavegarPara('planos');
                 return;

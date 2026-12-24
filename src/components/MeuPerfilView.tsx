@@ -30,7 +30,9 @@ import {
   salvarLogoClinica,
   excluirLogoClinica,
   obterLogoLegadaLocal,
-  limparLogoLegadaLocal
+  limparLogoLegadaLocal,
+  temLogoClinicaNaConta,
+  useLogoClinica
 } from '../services/logoClinicaService';
 
 interface MeuPerfilViewProps {
@@ -67,6 +69,8 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
   const [processandoLogo, setProcessandoLogo] = useState(false);
   const [feedbackLogo, setFeedbackLogo] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
   const [logoLegada, setLogoLegada] = useState<string | null>(() => obterLogoLegadaLocal());
+  const { dataUrl: logoPreview, setDataUrl: setLogoPreview } = useLogoClinica(usuarioAtual);
+  const temLogoNaConta = temLogoClinicaNaConta(usuarioAtual);
 
   // Estados de salvamento de perfil
   const [salvandoPerfil, setSalvandoPerfil] = useState(false);
@@ -126,7 +130,7 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
     }
   };
 
-  // Enviar/trocar a logo da clínica (Storage + cadastro, feedback só após confirmar)
+  // Enviar/trocar a logo da clínica (Firestore + cadastro, feedback só após confirmar)
   const handleSelecionarLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const arquivo = e.target.files?.[0];
     e.target.value = '';
@@ -135,7 +139,8 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
     setProcessandoLogo(true);
     setFeedbackLogo(null);
     try {
-      await salvarLogoClinica({ uid: usuarioAtual.uid, arquivo, atualizarPerfil });
+      const salva = await salvarLogoClinica({ uid: usuarioAtual.uid, arquivo, atualizarPerfil });
+      setLogoPreview(salva.dataUrl);
       setLogoLegada(null);
       setFeedbackLogo({ tipo: 'sucesso', texto: 'Logo da clínica salva na sua conta! Ela já entra em todos os PDFs.' });
     } catch (err) {
@@ -154,7 +159,8 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
     setProcessandoLogo(true);
     setFeedbackLogo(null);
     try {
-      await salvarLogoClinica({ uid: usuarioAtual.uid, dataUrlLegada: logoLegada, atualizarPerfil });
+      const salva = await salvarLogoClinica({ uid: usuarioAtual.uid, dataUrlLegada: logoLegada, atualizarPerfil });
+      setLogoPreview(salva.dataUrl);
       setLogoLegada(null);
       setFeedbackLogo({ tipo: 'sucesso', texto: 'Logo salva na sua conta! Agora ela acompanha você em qualquer aparelho.' });
     } catch (err) {
@@ -172,7 +178,7 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
     setLogoLegada(null);
   };
 
-  // Excluir a logo da clínica (Storage + cadastro)
+  // Excluir a logo da clínica (Firestore + cadastro)
   const handleExcluirLogo = async () => {
     if (!usuarioAtual) return;
     if (!window.confirm('Excluir a logo da clínica? Os próximos PDFs sairão sem logo.')) return;
@@ -185,6 +191,7 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
         logoClinicaPath: usuarioAtual.logoClinicaPath,
         atualizarPerfil
       });
+      setLogoPreview(null);
       setLogoLegada(null);
       setFeedbackLogo({ tipo: 'sucesso', texto: 'Logo da clínica excluída.' });
     } catch (err) {
@@ -541,9 +548,9 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
             <div className="flex flex-col sm:flex-row items-center gap-5">
               {/* Pré-visualização */}
               <div className="w-44 h-28 shrink-0 rounded-2xl bg-white border border-dashed border-slate-300 dark:border-slate-700 p-3 flex items-center justify-center">
-                {usuarioAtual.logoClinicaUrl ? (
+                {logoPreview ? (
                   <img
-                    src={usuarioAtual.logoClinicaUrl}
+                    src={logoPreview}
                     alt="Logo da clínica"
                     className="max-h-full max-w-full object-contain"
                   />
@@ -562,7 +569,7 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
               </div>
 
               <div className="flex-1 space-y-3 text-center sm:text-left">
-                {!usuarioAtual.logoClinicaUrl && logoLegada ? (
+                {!temLogoNaConta && logoLegada ? (
                   <>
                     <p className="text-xs text-amber-700 dark:text-amber-300 font-semibold">
                       Encontramos uma logo salva só neste aparelho. Salve na sua conta para ela
@@ -591,7 +598,7 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
                   </>
                 ) : (
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    {usuarioAtual.logoClinicaUrl
+                    {temLogoNaConta
                       ? 'Esta é a logo que aparece nos seus laudos, fichas, comparativos e cartas em PDF.'
                       : 'Envie a logo da sua clínica para ela aparecer nos laudos, fichas, comparativos e cartas em PDF.'}
                     {' '}Recomendamos <strong>PNG com fundo transparente</strong>. Aceita PNG, JPG ou WebP de até 5 MB.
@@ -617,13 +624,13 @@ export const MeuPerfilView: React.FC<MeuPerfilViewProps> = ({
                     <span>
                       {processandoLogo
                         ? 'Processando...'
-                        : usuarioAtual.logoClinicaUrl
+                        : temLogoNaConta
                           ? 'Trocar logo'
                           : 'Enviar logo'}
                     </span>
                   </button>
 
-                  {usuarioAtual.logoClinicaUrl && (
+                  {temLogoNaConta && (
                     <button
                       type="button"
                       onClick={handleExcluirLogo}

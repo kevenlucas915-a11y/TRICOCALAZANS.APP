@@ -1,4 +1,5 @@
 import { PlanoId, StatusAssinatura, CicloCobranca, MetodoPagamento } from './assinatura';
+import { RecursosPlano } from '../config/configPlanosBase';
 
 export type PapelUsuario = 'profissional' | 'paciente';
 
@@ -14,8 +15,8 @@ export interface UsuarioProfissional {
   registro?: string; // ex: 'CRBM 12345', 'CRM 67890'
   clinica?: string; // Mantido para compatibilidade, sincronizado com nomeDoEspaco
   fotoUrl?: string;
-  logoClinicaUrl?: string | null; // Logo da clínica (Storage), usada em todos os PDFs
-  logoClinicaPath?: string | null; // Caminho no Storage: clinicas/{uid}/logo.png
+  logoClinicaUrl?: string | null; // Legado (URL antiga); no fluxo atual fica null
+  logoClinicaPath?: string | null; // Vínculo da logo no Firestore: logos_clinicas/{uid}
   createdAt: string;
   updatedAt: string;
   senhaAlteradaEm?: string;
@@ -27,4 +28,10 @@ export interface UsuarioProfissional {
   planoValidade?: string;
   planoIniciadoEm?: string;
   planoMetodo?: MetodoPagamento;
+
+  // Campanha de convite (link de acesso) — gravado pelo servidor no resgate.
+  // O snapshot só vale enquanto planoMetodo === 'convite'.
+  campanhaCodigo?: string;
+  planoLimitePacientes?: number | null; // null = ilimitado
+  planoRecursos?: RecursosPlano;
 }

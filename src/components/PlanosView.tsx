@@ -17,7 +17,8 @@ import {
   Zap,
   Gift
 } from 'lucide-react';
-import { PLANOS_DISPONIVEIS, PlanoConfig, PlanoId, LINKS_KIWIFY } from '../types/assinatura';
+import { PLANOS_DISPONIVEIS, PlanoConfig, PlanoId, LINKS_KIWIFY, planoExpirado } from '../types/assinatura';
+import { useConfigPlanos } from '../services/configPlanosService';
 import { useAuth } from '../context/AuthContext';
 import { ehAdminEmail } from '../config/admins';
 import { usuarioEhAdmin } from '../utils/fotosNuvem';
@@ -28,7 +29,15 @@ interface PlanosViewProps {
 
 export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) => {
   const { usuarioAtual } = useAuth();
+  const { configs: configsPlanos } = useConfigPlanos();
   const ehAdmin = usuarioEhAdmin() || ehAdminEmail(usuarioAtual?.email);
+  const cfgDegustacao = configsPlanos.degustacao;
+  const cfgMensal = configsPlanos.mensal;
+  const cfgAnual = configsPlanos.anual;
+  const formatarPreco = (valor: number) =>
+    valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const textoLimite = (limite: number | null) =>
+    limite === null ? 'Pacientes ilimitados' : `Até ${limite} paciente${limite === 1 ? '' : 's'} cadastrado${limite === 1 ? '' : 's'}`;
   const [faqAberta, setFaqAberta] = useState<number | null>(0);
   const [mensagemSucesso, setMensagemSucesso] = useState<string | null>(null);
 
@@ -77,8 +86,8 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
 
   const faqs = [
     {
-      pergunta: 'Como funciona o Plano Degustação de 7 dias (R$ 5,00)?',
-      resposta: 'O Plano Degustação permite testar na prática toda a usabilidade clínica do sistema: bancada digital com zoom 5x, rotação e filtros ópticos, anamnese capilar estruturada, laudo em PDF A4 sem marca e comparador Antes & Depois. O plano é limitado a até 1 paciente cadastrado e não inclui acesso ao Atlas Clínico HD nem ao Portal do Paciente.'
+      pergunta: `Como funciona o Plano Degustação de ${cfgDegustacao.diasValidade} dias (R$ ${formatarPreco(cfgDegustacao.preco)})?`,
+      resposta: `O Plano Degustação permite testar na prática toda a usabilidade clínica do sistema: bancada digital com zoom 5x, rotação e filtros ópticos, anamnese capilar estruturada, laudo em PDF A4 sem marca e comparador Antes & Depois. Limite atual: ${textoLimite(cfgDegustacao.limitePacientes).toLowerCase()}. Atlas Clínico HD: ${cfgDegustacao.recursos.atlas ? 'incluso' : 'não incluso'}. Portal do Paciente: ${cfgDegustacao.recursos.portalPaciente ? 'incluso' : 'não incluso'}.`
     },
     {
       pergunta: 'Qual a diferença entre o Plano Mensal e o Plano Anual?',
@@ -170,7 +179,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
                     ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' 
                     : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
                 }`}>
-                  {ehAdmin ? '👑 Administrador Vitalício' : planoAtualId === 'gratuito' ? 'Demonstração' : statusAtual === 'trial' ? 'Período Ativo' : 'Assinatura Ativa'}
+                  {ehAdmin ? '👑 Administrador Vitalício' : planoAtualId === 'gratuito' ? 'Demonstração' : planoExpirado(usuarioAtual) ? 'Plano Expirado' : statusAtual === 'trial' ? 'Período Ativo' : 'Assinatura Ativa'}
                 </span>
               </div>
               <span className="text-[11px] text-slate-400">
@@ -266,7 +275,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
             <div className="flex items-center justify-between">
               <span className="px-3 py-1 rounded-full bg-slate-100 dark:bg-white/[0.06] text-slate-700 dark:text-slate-300 text-xs font-bold uppercase tracking-wider flex items-center gap-1">
                 <Zap className="w-3.5 h-3.5 text-amber-500" />
-                <span>Teste 7 Dias</span>
+                <span>Teste {cfgDegustacao.diasValidade} Dias</span>
               </span>
               <span className="text-xs text-slate-400 font-medium">Degustação</span>
             </div>
@@ -285,12 +294,12 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
               <div className="flex items-baseline gap-1">
                 <span className="text-sm font-semibold text-slate-400">R$</span>
                 <span className="text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                  5,00
+                  {formatarPreco(cfgDegustacao.preco)}
                 </span>
                 <span className="text-xs text-slate-400 font-medium">/único</span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                Acesso de 1 semana para experimentar a tecnologia clínica.
+                Acesso de {cfgDegustacao.diasValidade} dias para experimentar a tecnologia clínica.
               </p>
             </div>
 
@@ -298,11 +307,11 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
             <div className="space-y-2">
               <div className="p-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs flex items-center gap-2 text-amber-900 dark:text-amber-200">
                 <Lock className="w-4 h-4 text-amber-500 shrink-0" />
-                <span>Atlas Clínico HD: <strong>Não incluso</strong></span>
+                <span>Atlas Clínico HD: <strong>{cfgDegustacao.recursos.atlas ? 'Incluso' : 'Não incluso'}</strong></span>
               </div>
               <div className="p-2.5 rounded-2xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200/60 dark:border-white/[0.08] text-xs flex items-center gap-2 text-slate-700 dark:text-slate-300">
                 <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0" />
-                <span>Limite: <strong>Até 1 paciente cadastrado</strong></span>
+                <span>Limite: <strong>{textoLimite(cfgDegustacao.limitePacientes)}</strong></span>
               </div>
             </div>
 
@@ -334,7 +343,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
             onClick={() => handleIrParaCheckoutKiwify('degustacao')}
             className="w-full py-3.5 rounded-2xl font-bold text-xs transition-all flex items-center justify-center gap-2 glass-button text-slate-900 dark:text-white hover:border-teal-500 hover:scale-[1.01] cursor-pointer"
           >
-            <span>Experimentar por R$ 5,00</span>
+            <span>Experimentar por R$ {formatarPreco(cfgDegustacao.preco)}</span>
             <ExternalLink className="w-4 h-4" />
           </button>
         </div>
@@ -363,7 +372,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
               <div className="flex items-baseline gap-1">
                 <span className="text-sm font-semibold text-slate-400">R$</span>
                 <span className="text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                  69,90
+                  {formatarPreco(cfgMensal.preco)}
                 </span>
                 <span className="text-xs text-slate-400 font-medium">/mês</span>
               </div>
@@ -375,7 +384,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
             {/* Diferencial do Portal */}
             <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs flex items-center gap-2.5 text-amber-900 dark:text-amber-200">
               <Lock className="w-4 h-4 text-amber-500 shrink-0" />
-              <span>Envio de Acesso ao Portal: <strong>Não incluso</strong> (Exclusivo Anual)</span>
+              <span>Envio de Acesso ao Portal: <strong>{cfgMensal.recursos.portalPaciente ? 'Incluso' : 'Não incluso'}</strong>{cfgMensal.recursos.portalPaciente ? '' : ' (Exclusivo Anual)'}</span>
             </div>
 
             {/* Lista de Recursos */}
@@ -406,7 +415,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
             onClick={() => handleIrParaCheckoutKiwify('mensal')}
             className="w-full py-3.5 rounded-2xl font-bold text-xs transition-all flex items-center justify-center gap-2 glass-button text-slate-900 dark:text-white hover:border-teal-500 hover:scale-[1.01] cursor-pointer"
           >
-            <span>Assinar Mensal (R$ 69,90/mês)</span>
+            <span>Assinar Mensal (R$ {formatarPreco(cfgMensal.preco)}/mês)</span>
             <ExternalLink className="w-4 h-4" />
           </button>
         </div>
@@ -443,12 +452,12 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
               <div className="flex items-baseline gap-1">
                 <span className="text-sm font-semibold text-teal-700 dark:text-teal-400">R$</span>
                 <span className="text-4xl font-extrabold text-teal-700 dark:text-teal-400 tracking-tight">
-                  49,90
+                  {formatarPreco(cfgAnual.preco / 12)}
                 </span>
                 <span className="text-xs text-slate-400 font-medium">/mês</span>
               </div>
               <p className="text-[11px] text-teal-800 dark:text-teal-300 font-semibold mt-1">
-                12x de R$ 49,90 no cartão ou à vista no PIX. Economia de R$ 240,00 no ano!
+                12x de R$ {formatarPreco(cfgAnual.preco / 12)} no cartão ou à vista no PIX (total de R$ {formatarPreco(cfgAnual.preco)} no ano).
               </p>
             </div>
 
@@ -480,7 +489,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
             onClick={() => handleIrParaCheckoutKiwify('anual')}
             className="w-full py-3.5 rounded-2xl font-bold text-xs transition-all flex items-center justify-center gap-2 bg-teal-700 hover:bg-teal-800 text-white shadow-lg shadow-teal-700/25 hover:scale-[1.01] cursor-pointer"
           >
-            <span>Assinar Plano Anual (12x de R$ 49,90)</span>
+            <span>Assinar Plano Anual (12x de R$ {formatarPreco(cfgAnual.preco / 12)})</span>
             <ExternalLink className="w-4 h-4" />
           </button>
         </div>
@@ -507,9 +516,9 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
             <thead className="bg-slate-50/50 dark:bg-white/[0.02] text-slate-400 border-b border-slate-200/60 dark:border-white/[0.08]">
               <tr>
                 <th className="py-3.5 px-5 font-bold">Funcionalidade</th>
-                <th className="py-3.5 px-4 font-bold text-center">Degustação (R$ 5,00)</th>
-                <th className="py-3.5 px-4 font-bold text-center">Plano Mensal (R$ 69,90)</th>
-                <th className="py-3.5 px-4 font-bold text-center text-teal-700 dark:text-teal-400">Plano Anual (R$ 49,90/mês)</th>
+                <th className="py-3.5 px-4 font-bold text-center">Degustação (R$ {formatarPreco(cfgDegustacao.preco)})</th>
+                <th className="py-3.5 px-4 font-bold text-center">Plano Mensal (R$ {formatarPreco(cfgMensal.preco)})</th>
+                <th className="py-3.5 px-4 font-bold text-center text-teal-700 dark:text-teal-400">Plano Anual (R$ {formatarPreco(cfgAnual.preco / 12)}/mês)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/[0.05]">
@@ -517,17 +526,17 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
                 <td className="py-3.5 px-5 font-semibold text-slate-800 dark:text-slate-200">
                   Atlas Clínico Tricoscópico HD
                 </td>
-                <td className="py-3.5 px-4 text-center font-bold text-amber-600 dark:text-amber-400">✕ Bloqueado</td>
-                <td className="py-3.5 px-4 text-center font-bold text-teal-700 dark:text-teal-400">✓ Incluso HD</td>
-                <td className="py-3.5 px-4 text-center font-bold text-teal-700 dark:text-teal-400">✓ Incluso HD</td>
+                <td className="py-3.5 px-4 text-center font-bold text-amber-600 dark:text-amber-400">{cfgDegustacao.recursos.atlas ? '✓ Incluso HD' : '✕ Bloqueado'}</td>
+                <td className="py-3.5 px-4 text-center font-bold text-teal-700 dark:text-teal-400">{cfgMensal.recursos.atlas ? '✓ Incluso HD' : '✕ Bloqueado'}</td>
+                <td className="py-3.5 px-4 text-center font-bold text-teal-700 dark:text-teal-400">{cfgAnual.recursos.atlas ? '✓ Incluso HD' : '✕ Bloqueado'}</td>
               </tr>
               <tr>
                 <td className="py-3.5 px-5 font-semibold text-slate-800 dark:text-slate-200">
                   Limite de Pacientes Cadastrados
                 </td>
-                <td className="py-3.5 px-4 text-center font-bold text-amber-700 dark:text-amber-400">Até 1 Paciente</td>
-                <td className="py-3.5 px-4 text-center font-bold text-teal-700 dark:text-teal-400">✓ Ilimitado</td>
-                <td className="py-3.5 px-4 text-center font-bold text-teal-700 dark:text-teal-400">✓ Ilimitado</td>
+                <td className="py-3.5 px-4 text-center font-bold text-amber-700 dark:text-amber-400">{textoLimite(cfgDegustacao.limitePacientes)}</td>
+                <td className="py-3.5 px-4 text-center font-bold text-teal-700 dark:text-teal-400">{textoLimite(cfgMensal.limitePacientes)}</td>
+                <td className="py-3.5 px-4 text-center font-bold text-teal-700 dark:text-teal-400">{textoLimite(cfgAnual.limitePacientes)}</td>
               </tr>
               <tr>
                 <td className="py-3.5 px-5 font-semibold text-slate-800 dark:text-slate-200">
@@ -559,23 +568,23 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
                   <span>Envio de Acesso à Plataforma para os Pacientes (Portal do Paciente)</span>
                 </td>
                 <td className="py-3.5 px-4 text-center text-amber-700 dark:text-amber-400 font-semibold">
-                  Bloqueado
+                  {cfgDegustacao.recursos.portalPaciente ? '✓ Liberado' : 'Bloqueado'}
                 </td>
                 <td className="py-3.5 px-4 text-center text-amber-700 dark:text-amber-400 font-semibold">
-                  Bloqueado (Exclusivo Anual)
+                  {cfgMensal.recursos.portalPaciente ? '✓ Liberado' : 'Bloqueado (Exclusivo Anual)'}
                 </td>
                 <td className="py-3.5 px-4 text-center text-emerald-700 dark:text-emerald-400 font-extrabold">
-                  ✓ Liberado Ilimitado
+                  {cfgAnual.recursos.portalPaciente ? '✓ Liberado Ilimitado' : 'Bloqueado'}
                 </td>
               </tr>
               <tr>
                 <td className="py-3.5 px-5 font-semibold text-slate-800 dark:text-slate-200">
                   Período de Validade
                 </td>
-                <td className="py-3.5 px-4 text-center text-slate-600 dark:text-slate-300">7 Dias</td>
-                <td className="py-3.5 px-4 text-center text-slate-600 dark:text-slate-300">Mensal (30 dias)</td>
+                <td className="py-3.5 px-4 text-center text-slate-600 dark:text-slate-300">{cfgDegustacao.diasValidade} dias</td>
+                <td className="py-3.5 px-4 text-center text-slate-600 dark:text-slate-300">Mensal ({cfgMensal.diasValidade} dias)</td>
                 <td className="py-3.5 px-4 text-center font-bold text-emerald-600 dark:text-emerald-400">
-                  12 Meses (1 Ano)
+                  {cfgAnual.diasValidade} dias (1 ano)
                 </td>
               </tr>
               <tr>
