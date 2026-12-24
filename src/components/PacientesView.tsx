@@ -3620,12 +3620,12 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                 {usuarioAtual?.planoId === 'gratuito'
                   ? 'Modo Demonstração (Gratuito)'
-                  : 'Limite de 1 Paciente Atingido'}
+                  : `Limite de ${obterLimitePacientes(usuarioAtual, configsPlanos)} Paciente${obterLimitePacientes(usuarioAtual, configsPlanos) === 1 ? '' : 's'} Atingido`}
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 {usuarioAtual?.planoId === 'gratuito'
                   ? 'Você está no modo gratuito de demonstração. Você pode navegar livremente por todas as páginas para conhecer a ferramenta, mas para cadastrar pacientes e salvar prontuários é necessário assinar um dos planos.'
-                  : 'O seu Plano Degustação permite cadastrar até 1 paciente para você avaliar e testar toda a bancada de tricoscopia, laudos e anamneses na prática.'}
+                  : `O seu plano atual permite cadastrar até ${obterLimitePacientes(usuarioAtual, configsPlanos)} paciente${obterLimitePacientes(usuarioAtual, configsPlanos) === 1 ? '' : 's'} para você avaliar e testar toda a bancada de tricoscopia, laudos e anamneses na prática.`}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {usuarioAtual?.planoId === 'gratuito'
@@ -3640,7 +3640,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                 onClick={() => setModalLimitePlanoAberto(false)}
                 className="w-full sm:w-1/2 py-2.5 px-4 rounded-xl glass-button text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
               >
-                {usuarioAtual?.planoId === 'gratuito' ? 'Continuar Explorando' : 'Continuar com 1'}
+                {usuarioAtual?.planoId === 'gratuito' ? 'Continuar Explorando' : `Continuar com ${obterLimitePacientes(usuarioAtual, configsPlanos)}`}
               </button>
               <button
                 type="button"

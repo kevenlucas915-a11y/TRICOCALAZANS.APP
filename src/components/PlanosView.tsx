@@ -38,6 +38,21 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
     valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const textoLimite = (limite: number | null) =>
     limite === null ? 'Pacientes ilimitados' : `Até ${limite} paciente${limite === 1 ? '' : 's'} cadastrado${limite === 1 ? '' : 's'}`;
+  // A lista estática de recursos trazia o limite antigo fixo no texto
+  // ("Cadastro de até 1 paciente..."). O item de pacientes passa a
+  // refletir o limite configurado pelo admin, igual ao selo do card.
+  const recursosComLimiteAtual = (plano: PlanoConfig, limite: number | null) =>
+    plano.recursos.map((rec) =>
+      /paciente/i.test(rec.texto) && /(cadastro|ilimitad)/i.test(rec.texto)
+        ? {
+            ...rec,
+            texto:
+              limite === null
+                ? 'Cadastro de pacientes ilimitados para avaliação completa'
+                : `Cadastro de até ${limite} paciente${limite === 1 ? '' : 's'} para avaliação completa`
+          }
+        : rec
+    );
   const [faqAberta, setFaqAberta] = useState<number | null>(0);
   const [mensagemSucesso, setMensagemSucesso] = useState<string | null>(null);
 
@@ -320,7 +335,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
                 O que você pode usar:
               </span>
-              {planoDegustacao.recursos.map((rec, idx) => (
+              {recursosComLimiteAtual(planoDegustacao, cfgDegustacao.limitePacientes).map((rec, idx) => (
                 <div key={idx} className="flex items-start gap-2.5">
                   {rec.incluso ? (
                     <div className="w-4 h-4 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0 mt-0.5">
@@ -392,7 +407,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
                 O que está incluso:
               </span>
-              {planoMensal.recursos.map((rec, idx) => (
+              {recursosComLimiteAtual(planoMensal, cfgMensal.limitePacientes).map((rec, idx) => (
                 <div key={idx} className="flex items-start gap-2.5">
                   {rec.incluso ? (
                     <div className="w-4 h-4 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0 mt-0.5">
@@ -472,7 +487,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
                 Tudo do Plano Mensal, mais:
               </span>
-              {planoAnual.recursos.map((rec, idx) => (
+              {recursosComLimiteAtual(planoAnual, cfgAnual.limitePacientes).map((rec, idx) => (
                 <div key={idx} className="flex items-start gap-2.5">
                   <div className="w-4 h-4 rounded-full bg-teal-500/20 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0 mt-0.5">
                     <Check className="w-3 h-3 stroke-[2.5]" />
