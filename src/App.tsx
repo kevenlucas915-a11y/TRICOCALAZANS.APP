@@ -13,6 +13,7 @@ import { CalendarioView } from './components/CalendarioView';
 import { PlanosView } from './components/PlanosView';
 import { LembreteConsultaModal } from './components/LembreteConsultaModal';
 import { LoginView } from './components/LoginView';
+import { LandingView } from './components/LandingView';
 import { useAuth } from './context/AuthContext';
 import { GerenciadorImagensModal } from './components/GerenciadorImagensModal';
 import { inicializarCasosAtlas } from './services/casosAtlasService';
@@ -78,13 +79,14 @@ import {
   obterTelaDoPath
 } from './utils/navigationHistory';
 
-type TelaAtiva = 'atlas' | 'caso' | 'achados' | 'comparador' | 'captura' | 'pacientes' | 'painel' | 'login' | 'perfil' | 'anamnese' | 'calendario' | 'planos' | 'area-do-cliente' | 'convite';
+type TelaAtiva = 'inicio' | 'atlas' | 'caso' | 'achados' | 'comparador' | 'captura' | 'pacientes' | 'painel' | 'login' | 'perfil' | 'anamnese' | 'calendario' | 'planos' | 'area-do-cliente' | 'convite';
 
 export default function App() {
   const { theme, isDark, toggleTheme } = useTheme();
   const { usuarioAtual, estaAutenticado, logout, atualizarAssinatura, recarregarPerfil } = useAuth();
   const { configs: configsPlanos } = useConfigPlanos();
   const usuarioTemAtlas = temAcessoAtlas(usuarioAtual, configsPlanos);
+  const [abaInicialLogin, setAbaInicialLogin] = useState<'login' | 'cadastro'>('login');
   const [codigoConvite, setCodigoConvite] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const match = window.location.pathname.match(/^\/convite\/([^/]+)/);
@@ -103,6 +105,9 @@ export default function App() {
       const telaPeloPath = obterTelaDoPath(pathname);
       if (telaPeloPath === 'planos') {
         return 'planos';
+      }
+      if (telaPeloPath === 'login') {
+        return 'login';
       }
       if (telaPeloPath === 'area-do-cliente' || pathname.startsWith('/area-do-cliente') || window.location.search.includes('token=')) {
         return 'area-do-cliente';
@@ -147,7 +152,7 @@ export default function App() {
         }
       }
     }
-    return 'login';
+    return 'inicio';
   });
 
   // Salvar última tela aberta no localStorage
@@ -169,7 +174,8 @@ export default function App() {
         }
         const telaPeloPath = obterTelaDoPath(window.location.pathname);
         if (telaPeloPath) {
-          setTelaAtiva(telaPeloPath as TelaAtiva);
+          const temSessaoSalva = !!window.localStorage?.getItem('trico_auth_user_active_v1');
+          setTelaAtiva(telaPeloPath === 'painel' && !temSessaoSalva ? 'inicio' : (telaPeloPath as TelaAtiva));
         }
       }
     };
@@ -689,8 +695,18 @@ export default function App() {
     );
   }
 
+  // PÁGINA PÚBLICA DE VENDAS (porta de entrada de quem chega pelo link sem login)
+  if (!estaAutenticado && telaAtiva === 'inicio') {
+    return (
+      <LandingView
+        onEntrar={() => { setAbaInicialLogin('login'); navegarPara('login'); }}
+        onCriarConta={() => { setAbaInicialLogin('cadastro'); navegarPara('login'); }}
+      />
+    );
+  }
+
   // TELA DE LOGIN TOTALMENTE ISOLADA (SEM SIDEBAR, SEM TOPBAR, ACESSO RESTRITO)
-  if (!estaAutenticado || telaAtiva === 'login') {
+  if (telaAtiva === 'login' || (!estaAutenticado && telaAtiva !== 'inicio')) {
     return (
       <div className={`min-h-screen ${isDark ? 'dark bg-[#030e0d]' : 'bg-slate-50'} flex flex-col font-sans transition-colors relative`}>
         {/* Controles de Topo: Alternador de Tema, Conhecer Planos e Portal do Paciente */}
@@ -730,6 +746,7 @@ export default function App() {
         {/* Formulário de Login / Cadastro Centralizado */}
         <main className="flex-1 flex items-center justify-center">
           <LoginView
+            abaInicial={abaInicialLogin}
             onLoginSucesso={(foiCadastro?: boolean) => {
               if (foiCadastro) {
                 // Novos usuários cadastrados são redirecionados diretamente para a tela de planos
