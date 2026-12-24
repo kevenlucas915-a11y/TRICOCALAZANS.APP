@@ -16,6 +16,15 @@ import fs from 'fs';
 import path from 'path';
 import { getApps as getAdminApps } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
+import firebaseAppletConfig from '../../firebase-applet-config.json';
+
+// Mesmo banco nomeado que o app cliente lê (src/firebase.ts).
+const FIRESTORE_DATABASE_ID =
+  process.env.FIREBASE_DATABASE_ID || (firebaseAppletConfig as any).firestoreDatabaseId;
+
+function dbAdminNomeado() {
+  return getAdminFirestore(getAdminApps()[0], FIRESTORE_DATABASE_ID);
+}
 import { createPool } from './index.ts';
 
 export interface FotoAtlasItem {
@@ -170,7 +179,7 @@ inicializarTabelasSql().catch(() => {});
 async function sincronizarComFirestoreAdmin(tipo: 'config' | 'foto', payload: any) {
   try {
     if (!getAdminApps().length) return;
-    const adminDb = getAdminFirestore();
+    const adminDb = dbAdminNomeado();
 
     if (tipo === 'config') {
       // Salva doc de configuração em caso_imagens (que tem allow read: if true)
@@ -378,7 +387,7 @@ export async function removerFotosCasoServer(casoId: string): Promise<void> {
 
   try {
     if (getAdminApps().length) {
-      const adminDb = getAdminFirestore();
+      const adminDb = dbAdminNomeado();
       await adminDb.collection('caso_imagens').doc(casoId).delete();
     }
   } catch {}

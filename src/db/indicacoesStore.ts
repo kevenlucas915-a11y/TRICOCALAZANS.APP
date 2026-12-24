@@ -11,6 +11,15 @@ import fs from 'fs';
 import path from 'path';
 import { getApps as getAdminApps } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
+import firebaseAppletConfig from '../../firebase-applet-config.json';
+
+// Mesmo banco nomeado que o app cliente lê (src/firebase.ts).
+const FIRESTORE_DATABASE_ID =
+  process.env.FIREBASE_DATABASE_ID || (firebaseAppletConfig as any).firestoreDatabaseId;
+
+function dbAdminNomeado() {
+  return getAdminFirestore(getAdminApps()[0], FIRESTORE_DATABASE_ID);
+}
 import type { ConfigIndicacoes, RegraInfluenciador, ItemHistoricoIndicacao } from '../types/indicacoes.ts';
 
 interface IndicacoesStoreSchema {
@@ -85,7 +94,7 @@ export async function obterConfigIndicacoesServer(): Promise<ConfigIndicacoes> {
   // Tentar sincronizar do Firestore se disponível
   try {
     if (getAdminApps().length > 0) {
-      const db = getAdminFirestore();
+      const db = dbAdminNomeado();
       const doc = await db.collection('configuracoes_sistema').doc('indicacoes').get();
       if (doc.exists) {
         const dados = doc.data() as ConfigIndicacoes;
@@ -113,7 +122,7 @@ export async function salvarConfigIndicacoesServer(novaConfig: Partial<ConfigInd
 
   try {
     if (getAdminApps().length > 0) {
-      const db = getAdminFirestore();
+      const db = dbAdminNomeado();
       await db.collection('configuracoes_sistema').doc('indicacoes').set(storeEmMemoria.config, { merge: true });
     }
   } catch (e) {
@@ -179,7 +188,7 @@ export async function registrarConversaoIndicacaoServer(item: Omit<ItemHistorico
 
   try {
     if (getAdminApps().length > 0) {
-      const db = getAdminFirestore();
+      const db = dbAdminNomeado();
       await db.collection('historico_indicacoes').doc(novoItem.id).set(novoItem);
     }
   } catch (e) {
@@ -193,7 +202,7 @@ export async function listarHistoricoIndicacoesServer(filtroEmail?: string): Pro
   // Sincronizar histórico do Firestore se possível
   try {
     if (getAdminApps().length > 0) {
-      const db = getAdminFirestore();
+      const db = dbAdminNomeado();
       let query: any = db.collection('historico_indicacoes').orderBy('data', 'desc').limit(100);
       if (filtroEmail) {
         query = db.collection('historico_indicacoes')

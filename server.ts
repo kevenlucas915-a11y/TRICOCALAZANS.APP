@@ -121,6 +121,18 @@ try {
   console.warn('⚠️ Aviso ao inicializar Firebase Admin no servidor (modo fallback ativo):', e);
 }
 
+/**
+ * O app cliente usa o banco Firestore NOMEADO do firebase-applet-config.json
+ * (src/firebase.ts). Todo o servidor precisa gravar no MESMO banco, senão
+ * webhook de pagamento libera o plano num banco que o app não lê.
+ */
+const FIRESTORE_DATABASE_ID =
+  process.env.FIREBASE_DATABASE_ID || (firebaseAppletConfig as any).firestoreDatabaseId;
+
+function dbAdminNomeado() {
+  return getAdminFirestore(getAdminApps()[0], FIRESTORE_DATABASE_ID);
+}
+
 // 1. Rota de Webhook Stripe: requer payload bruto (Buffer) para validar assinatura criptográfica
 // DEVE ser montada antes de express.json() para não corromper o buffer de assinatura
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req: Request, res: Response) => {
@@ -139,7 +151,7 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
 
         if (uid && firebaseAdminInitialized) {
           try {
-            const dbAdmin = getAdminFirestore();
+            const dbAdmin = dbAdminNomeado();
             await dbAdmin.collection('usuarios_profissionais').doc(uid).set({
               planoId,
               planoStatus: 'ativo',
@@ -318,7 +330,7 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
     // 1. Atualizar ou registrar no Firestore
     if (firebaseAdminInitialized) {
       try {
-        const dbAdmin = getAdminFirestore();
+        const dbAdmin = dbAdminNomeado();
         const snapshot = await dbAdmin.collection('usuarios_profissionais').where('email', '==', email).get();
 
         if (!snapshot.empty) {
@@ -448,7 +460,7 @@ async function obterUsoMensal(uid: string, mes: string): Promise<number> {
   const chave = `${uid}_${mes}`;
   if (firebaseAdminInitialized) {
     try {
-      const docSnap = await getAdminFirestore().collection('uso_ia').doc(uid).collection('meses').doc(mes).get();
+      const docSnap = await dbAdminNomeado().collection('uso_ia').doc(uid).collection('meses').doc(mes).get();
       if (docSnap.exists) {
         const data = docSnap.data();
         const qtd = data?.quantidade || 0;
@@ -469,7 +481,7 @@ async function incrementarUsoMensal(uid: string, mes: string, limite: number): P
 
   if (firebaseAdminInitialized) {
     try {
-      await getAdminFirestore().collection('uso_ia').doc(uid).collection('meses').doc(mes).set({
+      await dbAdminNomeado().collection('uso_ia').doc(uid).collection('meses').doc(mes).set({
         uid,
         mes,
         quantidade: novoValor,
@@ -770,7 +782,7 @@ app.post('/api/stripe/verify-session', async (req: Request, res: Response) => {
 
       if (isPago && uid && firebaseAdminInitialized) {
         try {
-          const dbAdmin = getAdminFirestore();
+          const dbAdmin = dbAdminNomeado();
           await dbAdmin.collection('usuarios_profissionais').doc(uid).set({
             planoId,
             planoStatus: 'ativo',
@@ -1184,19 +1196,6 @@ app.get('/api/indicacoes/todas', async (_req: Request, res: Response) => {
 
 const COLECAO_CAMPANHAS = 'campanhas_convite';
 const COLECAO_RESGATES = 'resgates_convite';
-
-/**
- * O app cliente usa o banco Firestore NOMEADO do firebase-applet-config.json
- * (src/firebase.ts). As campanhas precisam gravar no mesmo banco, senão o
- * resgate não aparece no perfil que o app lê. As rotas antigas seguem no
- * banco padrão, sem alteração.
- */
-const FIRESTORE_DATABASE_ID =
-  process.env.FIREBASE_DATABASE_ID || (firebaseAppletConfig as any).firestoreDatabaseId;
-
-function dbAdminNomeado() {
-  return getAdminFirestore(getAdminApps()[0], FIRESTORE_DATABASE_ID);
-}
 
 class ErroConvite extends Error {
   status: number;
