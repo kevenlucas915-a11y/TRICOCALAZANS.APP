@@ -278,26 +278,48 @@ export default function App() {
   }, []);
   
   // Paciente em Atendimento Ativo no Fluxo Clínico Global (1. Paciente -> 2. Anamnese -> 3. Tricoscopia)
-  const [pacienteAtivoAtendimento, setPacienteAtivoAtendimento] = useState<Paciente | null>(() => {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      try {
-        const salvo = window.localStorage.getItem('trico_paciente_ativo_v2');
-        if (salvo) return JSON.parse(salvo);
-      } catch {}
-    }
-    return null;
-  });
+  // Persistido POR CONTA (uid): a chave antiga era global do navegador e fazia
+  // uma conta nova herdar o paciente ativo de outra conta no mesmo aparelho.
+  const [pacienteAtivoAtendimento, setPacienteAtivoAtendimento] = useState<Paciente | null>(null);
+  const pacienteAtivoCarregadoParaUid = useRef<string | null>(null);
 
-  // Salvar paciente ativo no localStorage
+  // Carregar o paciente ativo salvo DESTA conta ao logar/trocar de conta
   useEffect(() => {
+    const uid = usuarioAtual?.uid || null;
+    pacienteAtivoCarregadoParaUid.current = null;
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    // Chave legada global: descarta para não vazar paciente entre contas
+    window.localStorage.removeItem('trico_paciente_ativo_v2');
+    if (!uid) {
+      setPacienteAtivoAtendimento(null);
+      return;
+    }
+    let paciente: Paciente | null = null;
+    try {
+      const salvo = window.localStorage.getItem(`trico_paciente_ativo_v2:${uid}`);
+      if (salvo) {
+        const parsed = JSON.parse(salvo) as Paciente;
+        const dono = parsed.profissionalUid || parsed.userId;
+        // Só restaura se o paciente pertence a esta conta (ou não tem dono gravado)
+        if (!dono || dono === uid) paciente = parsed;
+      }
+    } catch {}
+    setPacienteAtivoAtendimento(paciente);
+    pacienteAtivoCarregadoParaUid.current = uid;
+  }, [usuarioAtual?.uid]);
+
+  // Salvar paciente ativo no localStorage, sempre na chave da conta atual
+  useEffect(() => {
+    const uid = usuarioAtual?.uid || null;
+    if (!uid || pacienteAtivoCarregadoParaUid.current !== uid) return;
     if (typeof window !== 'undefined' && window.localStorage) {
       if (pacienteAtivoAtendimento) {
-        window.localStorage.setItem('trico_paciente_ativo_v2', JSON.stringify(pacienteAtivoAtendimento));
+        window.localStorage.setItem(`trico_paciente_ativo_v2:${uid}`, JSON.stringify(pacienteAtivoAtendimento));
       } else {
-        window.localStorage.removeItem('trico_paciente_ativo_v2');
+        window.localStorage.removeItem(`trico_paciente_ativo_v2:${uid}`);
       }
     }
-  }, [pacienteAtivoAtendimento]);
+  }, [pacienteAtivoAtendimento, usuarioAtual?.uid]);
 
   // Modal Global de Fechamento de Consulta em 1 Clique (Resumo Integrado)
   const [modalFechamentoConsultaAberto, setModalFechamentoConsultaAberto] = useState(false);
@@ -333,6 +355,16 @@ export default function App() {
     return null;
   });
   const [pacienteParaAnamnese, setPacienteParaAnamnese] = useState<Paciente | null>(() => pacienteAtivoAtendimento);
+  // Mantém anamnese/captura alinhadas ao paciente ativo restaurado da conta
+  useEffect(() => {
+    setPacienteParaAnamnese(pacienteAtivoAtendimento);
+    setPacienteSelecionadoParaCaptura(
+      pacienteAtivoAtendimento
+        ? { id: pacienteAtivoAtendimento.id, nome: pacienteAtivoAtendimento.nome }
+        : null
+    );
+  }, [pacienteAtivoAtendimento]);
+
   const [sessaoSelecionadaParaBancadaId, setSessaoSelecionadaParaBancadaId] = useState<string | null>(null);
   const [modoBancadaAtual, setModoBancadaAtual] = useState<'registro' | 'analise'>('registro');
 
@@ -1474,7 +1506,7 @@ export default function App() {
         )}
 
         {/* BARRA DO FLUXO CLÍNICO GUIADO (PASSO 1: PACIENTE -> PASSO 2: ANAMNESE -> PASSO 3: TRICOSCOPIA) */}
-        {estaAutenticado && (['pacientes', 'anamnese', 'captura'].includes(telaAtiva) || pacienteAtivoAtendimento !== null) && (
+        {estaAutenticado && pacienteAtivoAtendimento !== null && (
           <FluxoClinicoStepper
             passoAtual={passoAtualFluxo}
             pacienteAtivo={pacienteAtivoAtendimento}
