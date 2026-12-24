@@ -10,7 +10,7 @@ import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 import Stripe from "stripe";
 import fs3 from "fs";
-import { randomBytes } from "crypto";
+import { randomBytes, timingSafeEqual } from "crypto";
 
 // firebase-applet-config.json
 var firebase_applet_config_default = {
@@ -1247,6 +1247,47 @@ var FIRESTORE_DATABASE_ID3 = process.env.FIREBASE_DATABASE_ID || firebase_applet
 function dbAdminNomeado3() {
   return getAdminFirestore3(getAdminApps3()[0], FIRESTORE_DATABASE_ID3);
 }
+var FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId;
+var FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || firebase_applet_config_default.apiKey;
+function valorFirestoreRest(valor) {
+  if (valor === null) return { nullValue: null };
+  if (typeof valor === "string") return { stringValue: valor };
+  if (typeof valor === "boolean") return { booleanValue: valor };
+  if (Number.isInteger(valor)) return { integerValue: String(valor) };
+  return { doubleValue: valor };
+}
+function montarRequisicaoAssinaturaPendente(email, dados) {
+  const campos = Object.keys(dados);
+  const params = new URLSearchParams({ key: FIREBASE_API_KEY });
+  for (const campo of campos) params.append("updateMask.fieldPaths", campo);
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID3}/documents/assinaturas_pendentes/${encodeURIComponent(email)}?${params.toString()}`;
+  const fields = {};
+  for (const campo of campos) fields[campo] = valorFirestoreRest(dados[campo]);
+  return { url, corpo: { fields } };
+}
+async function gravarAssinaturaPendenteRest(email, dados) {
+  const { url, corpo } = montarRequisicaoAssinaturaPendente(email, dados);
+  const resposta = await fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(corpo)
+  });
+  if (!resposta.ok) {
+    const texto = (await resposta.text().catch(() => "")).slice(0, 300);
+    throw new Error(`Firestore REST respondeu ${resposta.status}: ${texto}`);
+  }
+}
+function tokenKiwifyValido(req) {
+  const esperado = process.env.KIWIFY_WEBHOOK_TOKEN || "";
+  if (!esperado) {
+    console.warn("\u26A0\uFE0F KIWIFY_WEBHOOK_TOKEN n\xE3o definido: webhook Kiwify aceito sem token.");
+    return true;
+  }
+  const recebido = String(req.query.token || req.headers["x-webhook-token"] || "");
+  const bufEsperado = Buffer.from(esperado);
+  const bufRecebido = Buffer.from(recebido);
+  return bufEsperado.length === bufRecebido.length && timingSafeEqual(bufEsperado, bufRecebido);
+}
 app2.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async (req, res) => {
   const webhookSecret = stripeWebhookSecret || process.env.STRIPE_WEBHOOK_SECRET;
   if (stripe && webhookSecret) {
@@ -1301,6 +1342,10 @@ app2.get("/api/kiwify/webhook", (_req, res) => {
 });
 app2.post("/api/kiwify/webhook", async (req, res) => {
   try {
+    if (!tokenKiwifyValido(req)) {
+      console.warn("\u26A0\uFE0F Webhook Kiwify recusado: token inv\xE1lido.");
+      return res.status(401).json({ received: false, erro: "Token do webhook inv\xE1lido" });
+    }
     const payload = req.body || {};
     const payloadStr = JSON.stringify(payload).toLowerCase();
     const email = (payload.Customer?.email || payload.customer?.email || payload.email || payload.Commissions?.customer_email || payload.commissions?.customer_email || "").toString().trim().toLowerCase();
@@ -1313,6 +1358,12 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
     );
     const trackingSrc = (payload.Tracking?.src || payload.tracking?.src || payload.src || payload.sck || payload.utm_source || payload.Tracking?.utm_source || payload.subscription?.tracking?.src || payload.Subscription?.tracking?.src || "").toString().trim().toLowerCase();
     console.log(`\u{1F4E6} Webhook Kiwify recebido: [${eventType || orderStatus}] para ${email || "sem email"} (Order: ${orderId}, Ref/SRC: ${trackingSrc || "nenhum"})`);
+    const isAprovado = orderStatus === "paid" || orderStatus === "approved" || eventType === "order_approved" || eventType === "subscription_renewed" || eventType === "approved";
+    const isCancelado = orderStatus === "refunded" || orderStatus === "chargedback" || orderStatus === "canceled" || orderStatus === "cancelled" || eventType === "order_refunded" || eventType === "order_chargeback" || eventType === "subscription_canceled" || eventType === "subscription_cancelled";
+    if (!isAprovado && !isCancelado) {
+      console.log(`\u2139\uFE0F Webhook Kiwify ignorado (status n\xE3o aprovado nem cancelado): ${eventType || orderStatus || "sem status"}`);
+      return res.status(200).json({ received: true, ignorado: eventType || orderStatus || "sem_status" });
+    }
     if (!email) {
       console.warn("\u26A0\uFE0F Webhook Kiwify recebido sem e-mail do cliente.");
       return res.status(200).json({ received: true, aviso: "E-mail do cliente n\xE3o identificado" });
@@ -1333,9 +1384,8 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
       ciclo = "mensal";
       diasValidade = 30;
     }
-    const isAprovado = orderStatus === "paid" || orderStatus === "approved" || eventType === "order_approved" || eventType === "subscription_renewed" || eventType === "approved";
-    const isCancelado = orderStatus === "refunded" || orderStatus === "chargedback" || eventType === "order_refunded" || eventType === "subscription_canceled";
-    const novoStatus = isAprovado ? "ativo" : isCancelado ? "cancelado" : "ativo";
+    const novoStatus = isAprovado ? "ativo" : "cancelado";
+    const agoraIso = (/* @__PURE__ */ new Date()).toISOString();
     const validadeData = new Date(Date.now() + diasValidade * 24 * 60 * 60 * 1e3).toISOString();
     const dadosAtualizacao = {
       planoId,
@@ -1343,10 +1393,12 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
       planoCiclo: ciclo,
       planoMetodo: "kiwify",
       planoValidade: validadeData,
-      kiwifyOrderId: orderId,
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      kiwifyOrderId: String(orderId),
+      updatedAt: agoraIso
     };
-    if (firebaseAdminInitialized) {
+    let via = "assinatura_pendente";
+    let gravouDireto = false;
+    if (firebaseAdminComCredencial) {
       try {
         const dbAdmin = dbAdminNomeado3();
         const snapshot = await dbAdmin.collection("usuarios_profissionais").where("email", "==", email).get();
@@ -1355,14 +1407,8 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
             await docSnapshot.ref.set(dadosAtualizacao, { merge: true });
             console.log(`\u2705 Assinatura atualizada no Firestore para usu\xE1rio ${docSnapshot.id} (${email}) -> ${planoId} (${novoStatus})`);
           }
-        } else {
-          await dbAdmin.collection("assinaturas_pendentes").doc(email).set({
-            ...dadosAtualizacao,
-            email,
-            nome,
-            createdAt: (/* @__PURE__ */ new Date()).toISOString()
-          }, { merge: true });
-          console.log(`\u{1F4CB} Assinatura pendente criada para ${email} (${planoId}). Ser\xE1 vinculada no primeiro login.`);
+          gravouDireto = true;
+          via = "admin";
         }
         if (isAprovado && trackingSrc && trackingSrc !== email) {
           try {
@@ -1407,16 +1453,28 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
             console.error("Erro ao processar b\xF4nus do programa de indica\xE7\xE3o:", indErr);
           }
         }
-      } catch (fsErr) {
-        console.error("Erro ao salvar usu\xE1rio no Firestore via Kiwify:", fsErr);
+      } catch (adminErr) {
+        console.error("Erro no caminho admin do webhook Kiwify, usando pendente via REST:", adminErr);
       }
+    } else if (isAprovado && trackingSrc && trackingSrc !== email) {
+      console.log(`\u2139\uFE0F B\xF4nus Indique & Ganhe para ${trackingSrc} fica pendente: sem credencial do servidor para creditar direto.`);
+    }
+    if (!gravouDireto) {
+      await gravarAssinaturaPendenteRest(email, {
+        email,
+        nome,
+        ...dadosAtualizacao,
+        createdAt: agoraIso
+      });
+      console.log(`\u{1F4CB} Assinatura pendente gravada para ${email} (${planoId}, ${novoStatus}). Ser\xE1 aplicada no login/cadastro.`);
     }
     return res.status(200).json({
       received: true,
       planoId,
       status: novoStatus,
       validade: validadeData,
-      email
+      email,
+      via
     });
   } catch (err) {
     console.error("\u274C Erro ao processar Webhook Kiwify:", err);
@@ -2497,3 +2555,6 @@ async function startServer() {
   });
 }
 startServer();
+export {
+  montarRequisicaoAssinaturaPendente
+};
