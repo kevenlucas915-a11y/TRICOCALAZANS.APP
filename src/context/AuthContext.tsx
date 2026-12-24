@@ -151,6 +151,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return atualizado;
   };
 
+  // Busca a assinatura Kiwify pendente do e-mail (resgate do pagamento).
+  const buscarAssinaturaPendente = async (email?: string | null) => {
+    if (!email) return { pendente: null as any, pendenteRef: null as ReturnType<typeof doc> | null };
+    const pendenteRef = doc(db, 'assinaturas_pendentes', email.toLowerCase().trim());
+    try {
+      const snap = await getDoc(pendenteRef);
+      return { pendente: snap.exists() ? snap.data() : null, pendenteRef };
+    } catch {
+      return { pendente: null as any, pendenteRef };
+    }
+  };
+
+  // Aplica a pendente sobre um perfil existente e só apaga a pendente
+  // depois de gravar o plano no perfil. Usado em TODOS os caminhos de
+  // entrada (sessão restaurada, login e-mail, Google, cadastro): antes
+  // só o observador de sessão resgatava, e a função de login sobrescrevia
+  // o estado/perfil com o plano gratuito por cima do resgate.
+  const aplicarAssinaturaPendente = async (
+    uid: string,
+    perfil: UsuarioProfissional,
+    pendente: any,
+    pendenteRef: ReturnType<typeof doc> | null
+  ): Promise<UsuarioProfissional> => {
+    if (!deveAplicarAssinaturaPendente(perfil, pendente)) return perfil;
+    const campos = camposAssinaturaPendente(pendente);
+    await setDoc(doc(db, 'usuarios_profissionais', uid), campos, { merge: true });
+    if (pendenteRef) {
+      try { await deleteDoc(pendenteRef); } catch { }
+    }
+    return { ...perfil, ...campos };
+  };
+
   // Monitorar Firebase Auth para garantir que apenas a sessão do usuário autenticado seja mantida
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
@@ -160,17 +192,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const docSnap = await getDoc(docRef);
 
           // Verificar se há uma assinatura Kiwify recém-paga pendente para este e-mail
-          let assinaturaPendente: any = null;
-          let pendenteRef: ReturnType<typeof doc> | null = null;
-          if (fbUser.email) {
-            try {
-              pendenteRef = doc(db, 'assinaturas_pendentes', fbUser.email.toLowerCase().trim());
-              const pendenteSnap = await getDoc(pendenteRef);
-              if (pendenteSnap.exists()) {
-                assinaturaPendente = pendenteSnap.data();
-              }
-            } catch { }
-          }
+          const { pendente: assinaturaPendente, pendenteRef } = await buscarAssinaturaPendente(fbUser.email);
 
           const ehAdmin = ehAdminEmail(fbUser.email);
 
@@ -194,13 +216,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }, { merge: true });
               } catch {}
             } else if (deveAplicarAssinaturaPendente(data, assinaturaPendente)) {
-              const campos = camposAssinaturaPendente(assinaturaPendente);
-              data = { ...data, ...campos };
-              await setDoc(docRef, campos, { merge: true });
-              // Só apaga a pendente depois de gravar o plano no perfil.
-              if (pendenteRef) {
-                try { await deleteDoc(pendenteRef); } catch { }
-              }
+              data = await aplicarAssinaturaPendente(fbUser.uid, data, assinaturaPendente, pendenteRef);
             } else if ((!data.planoId || (data.planoId === 'anual' && data.planoStatus === 'trial')) && !data.planoMetodo) {
               // Converte cadastros legados com plano anual automático para o modo gratuito
               data = {
@@ -303,6 +319,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const docRef = doc(db, 'usuarios_profissionais', fbUser.uid);
         const docSnap = await getDoc(docRef);
+        const { pendente: assinaturaPendente, pendenteRef } = await buscarAssinaturaPendente(fbUser.email || emailLimpo);
 
         if (docSnap.exists()) {
           perfil = docSnap.data() as UsuarioProfissional;
@@ -322,6 +339,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 planoMetodo: 'admin_vitalicio'
               }, { merge: true });
             } catch {}
+          } else if (deveAplicarAssinaturaPendente(perfil, assinaturaPendente)) {
+            perfil = await aplicarAssinaturaPendente(fbUser.uid, perfil, assinaturaPendente, pendenteRef);
           } else if ((!perfil.planoId || (perfil.planoId === 'anual' && perfil.planoStatus === 'trial')) && !perfil.planoMetodo) {
             perfil.planoId = 'gratuito';
             perfil.planoCiclo = 'mensal';
@@ -344,15 +363,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             registro: '',
             clinica: 'Consultório Particular',
             nomeDoEspaco: 'Consultório Particular',
-            planoId: ehAdmin ? 'master' : 'gratuito',
-            planoStatus: ehAdmin ? 'ativo' : 'trial',
-            planoCiclo: ehAdmin ? 'anual' : 'mensal',
-            planoMetodo: ehAdmin ? 'admin_vitalicio' : undefined,
+            planoId: ehAdmin ? 'master' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? assinaturaPendente.planoId : 'gratuito'),
+            planoStatus: ehAdmin ? 'ativo' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? 'ativo' : 'trial'),
+            planoCiclo: ehAdmin ? 'anual' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? (assinaturaPendente.planoCiclo || 'mensal') : 'mensal'),
+            planoMetodo: ehAdmin ? 'admin_vitalicio' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? 'kiwify' : undefined),
             planoIniciadoEm: agora.toISOString(),
+            planoValidade: ehAdmin ? undefined : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? assinaturaPendente.planoValidade : undefined),
             createdAt: agora.toISOString(),
             updatedAt: agora.toISOString()
           };
-          await setDoc(docRef, perfil);
+          const jaExiste = await getDoc(docRef);
+          if (jaExiste.exists()) {
+            // O observador de sessão criou o perfil primeiro: usa o dele
+            // (com resgate) em vez de sobrescrever com um novo.
+            perfil = jaExiste.data() as UsuarioProfissional;
+            if (!ehAdmin) {
+              perfil = await aplicarAssinaturaPendente(fbUser.uid, perfil, assinaturaPendente, pendenteRef);
+            }
+          } else {
+            await setDoc(docRef, perfil);
+            if (pendenteRef && deveAplicarAssinaturaPendente(null, assinaturaPendente)) {
+              try { await deleteDoc(pendenteRef); } catch { }
+            }
+          }
         }
       } catch (firestoreErr) {
         console.warn('Aviso ao sincronizar perfil do Firestore no login (fallback ativo):', firestoreErr);
@@ -434,17 +467,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
 
       // Salva dados individuais do profissional no Firestore com resiliência
+      let perfilCadastro = novoPerfil;
       try {
         const docRef = doc(db, 'usuarios_profissionais', fbUser.uid);
-        await setDoc(docRef, novoPerfil);
-        if (deveAplicarAssinaturaPendente(null, assinaturaPendente)) {
-          try { await deleteDoc(pendenteRef); } catch {}
+        const jaExiste = await getDoc(docRef);
+        if (jaExiste.exists()) {
+          // Observador de sessão criou primeiro (já com resgate, se havia
+          // pendente): preserva o plano dele e só completa nome/clínica.
+          const existente = jaExiste.data() as UsuarioProfissional;
+          perfilCadastro = {
+            ...existente,
+            nome: dados.nome.trim(),
+            telefone: dados.telefone?.trim() || existente.telefone || '',
+            clinica: dados.clinica?.trim() || existente.clinica,
+            nomeDoEspaco: dados.clinica?.trim() || existente.nomeDoEspaco,
+            updatedAt: new Date().toISOString()
+          };
+          await setDoc(docRef, perfilCadastro, { merge: true });
+          if (!ehAdmin) {
+            perfilCadastro = await aplicarAssinaturaPendente(fbUser.uid, perfilCadastro, assinaturaPendente, pendenteRef);
+          }
+        } else {
+          await setDoc(docRef, novoPerfil);
+          if (deveAplicarAssinaturaPendente(null, assinaturaPendente)) {
+            try { await deleteDoc(pendenteRef); } catch {}
+          }
         }
       } catch (firestoreErr) {
         console.warn('Aviso ao sincronizar perfil cadastrado no Firestore:', firestoreErr);
       }
 
-      const perfilFinal = await aplicarExpiracao(novoPerfil);
+      const perfilFinal = await aplicarExpiracao(perfilCadastro);
       salvarUsuarioLocal(perfilFinal);
       setCarregandoAuth(false);
       return perfilFinal;
@@ -468,6 +521,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const docRef = doc(db, 'usuarios_profissionais', fbUser.uid);
         const docSnap = await getDoc(docRef);
+        const { pendente: assinaturaPendente, pendenteRef } = await buscarAssinaturaPendente(fbUser.email);
 
         if (docSnap.exists()) {
           perfil = docSnap.data() as UsuarioProfissional;
@@ -487,6 +541,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 planoMetodo: 'admin_vitalicio'
               }, { merge: true });
             } catch {}
+          } else if (deveAplicarAssinaturaPendente(perfil, assinaturaPendente)) {
+            perfil = await aplicarAssinaturaPendente(fbUser.uid, perfil, assinaturaPendente, pendenteRef);
           } else if ((!perfil.planoId || (perfil.planoId === 'anual' && perfil.planoStatus === 'trial')) && !perfil.planoMetodo) {
             perfil.planoId = 'gratuito';
             perfil.planoCiclo = 'mensal';
@@ -510,15 +566,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             clinica: 'Consultório Clínico Particular',
             nomeDoEspaco: 'Consultório Clínico Particular',
             fotoUrl: fbUser.photoURL || undefined,
-            planoId: ehAdmin ? 'master' : 'gratuito',
-            planoStatus: ehAdmin ? 'ativo' : 'trial',
-            planoCiclo: ehAdmin ? 'anual' : 'mensal',
-            planoMetodo: ehAdmin ? 'admin_vitalicio' : undefined,
+            planoId: ehAdmin ? 'master' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? assinaturaPendente.planoId : 'gratuito'),
+            planoStatus: ehAdmin ? 'ativo' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? 'ativo' : 'trial'),
+            planoCiclo: ehAdmin ? 'anual' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? (assinaturaPendente.planoCiclo || 'mensal') : 'mensal'),
+            planoMetodo: ehAdmin ? 'admin_vitalicio' : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? 'kiwify' : undefined),
             planoIniciadoEm: agora.toISOString(),
+            planoValidade: ehAdmin ? undefined : (deveAplicarAssinaturaPendente(null, assinaturaPendente) ? assinaturaPendente.planoValidade : undefined),
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString()
           };
-          await setDoc(docRef, perfil);
+          const jaExiste = await getDoc(docRef);
+          if (jaExiste.exists()) {
+            perfil = jaExiste.data() as UsuarioProfissional;
+            if (!ehAdmin) {
+              perfil = await aplicarAssinaturaPendente(fbUser.uid, perfil, assinaturaPendente, pendenteRef);
+            }
+          } else {
+            await setDoc(docRef, perfil);
+            if (pendenteRef && deveAplicarAssinaturaPendente(null, assinaturaPendente)) {
+              try { await deleteDoc(pendenteRef); } catch { }
+            }
+          }
         }
       } catch (firestoreErr) {
         console.warn('Aviso ao sincronizar perfil do Firestore no login Google:', firestoreErr);
@@ -619,7 +687,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!fbUser) return usuarioAtual;
     const docSnap = await getDoc(doc(db, 'usuarios_profissionais', fbUser.uid));
     if (!docSnap.exists()) return usuarioAtual;
-    const perfil = await aplicarExpiracao(docSnap.data() as UsuarioProfissional);
+    let perfilBase = docSnap.data() as UsuarioProfissional;
+    if (!ehAdminEmail(fbUser.email)) {
+      const { pendente, pendenteRef } = await buscarAssinaturaPendente(fbUser.email);
+      perfilBase = await aplicarAssinaturaPendente(fbUser.uid, perfilBase, pendente, pendenteRef);
+    }
+    const perfil = await aplicarExpiracao(perfilBase);
     salvarUsuarioLocal(perfil);
     return perfil;
   };
