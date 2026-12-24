@@ -101,6 +101,7 @@ export function useBackHandler(ativo: boolean, callback: () => void, id: string)
  */
 export function obterPathDaTela(tela: string, extra?: Record<string, any>): string {
   switch (tela) {
+    case 'inicio':
     case 'painel':
       return '/';
     case 'planos':
