@@ -241,7 +241,13 @@ export function recursosDoUsuario(usuario: any, configs?: ConfigsPlanos | null):
     base = RECURSOS_LEGADOS[plano] || RECURSOS_LEGADOS.gratuito;
   }
   if (snapshotCampanhaAtivo(usuario)) {
-    return mesclarRecursos(base, usuario.planoRecursos);
+    const recursos = mesclarRecursos(base, usuario.planoRecursos);
+    // Campanha de convite (15 vagas): Atlas Clínico liberado para quem
+    // resgatou o link, inclusive quem entrou antes desta liberação e
+    // tem atlas=false congelado no snapshot do perfil. Vale só para
+    // planoMetodo 'convite'; gratuito e degustação paga não mudam.
+    recursos.atlas = true;
+    return recursos;
   }
   return { ...base };
 }
