@@ -34,6 +34,8 @@ import {
   salvarConfigIndicacoesServer,
   obterRegraParaUsuarioServer,
   registrarConversaoIndicacaoServer,
+  buscarHistoricoIndicacaoServer,
+  marcarReembolsoIndicacaoServer,
   listarHistoricoIndicacoesServer
 } from './src/db/indicacoesStore.ts';
 
@@ -353,15 +355,21 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
       eventType === 'subscription_renewed' ||
       eventType === 'approved';
 
-    const isCancelado =
+    const isReembolso =
       orderStatus === 'refunded' ||
       orderStatus === 'chargedback' ||
+      eventType === 'order_refunded' ||
+      eventType === 'order_chargeback';
+
+    const isCancelado =
+      isReembolso ||
       orderStatus === 'canceled' ||
       orderStatus === 'cancelled' ||
-      eventType === 'order_refunded' ||
-      eventType === 'order_chargeback' ||
       eventType === 'subscription_canceled' ||
       eventType === 'subscription_cancelled';
+
+    // Renovação não gera nova comissão nem novo bônus: só a venda indicada.
+    const isRenovacao = eventType === 'subscription_renewed';
 
     if (!isAprovado && !isCancelado) {
       console.log(`ℹ️ Webhook Kiwify ignorado (status não aprovado nem cancelado): ${eventType || orderStatus || 'sem status'}`);
@@ -442,12 +450,42 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
           via = 'admin';
         }
 
-        // 2. PROCESSAR BÔNUS DO PROGRAMA INDIQUE & GANHE
-        if (isAprovado && trackingSrc && trackingSrc !== email) {
-          try {
-            const regraIndicador = obterRegraParaUsuarioServer(trackingSrc);
-            const diasBonus = regraIndicador.diasBonusIndicador || 30;
+      } catch (adminErr) {
+        // Não perde a venda: cai para a pendente via REST abaixo.
+        console.error('Erro no caminho admin do webhook Kiwify, usando pendente via REST:', adminErr);
+      }
+    }
 
+    // 2. INDIQUE & GANHE / COMISSÕES
+    // O registro da venda indicada (histórico + snapshot de comissão) é
+    // gravado via Firestore REST validado pelas regras, COM ou SEM
+    // credencial de servidor — antes, sem credencial, nada era registrado.
+    // Só o crédito de dias bônus na conta da indicadora continua exigindo
+    // a credencial; sem ela, diasConcedidos fica 0 (não fingir crédito).
+    if (isReembolso) {
+      try {
+        const zerou = await marcarReembolsoIndicacaoServer(String(orderId));
+        if (zerou) console.log(`↩️ Reembolso: comissão do pedido ${orderId} zerada no histórico.`);
+      } catch (indErr) {
+        console.error('Erro ao zerar comissão do reembolso:', indErr);
+      }
+    } else if (isAprovado && !isRenovacao && trackingSrc && trackingSrc !== email) {
+      try {
+        const jaRegistrado = await buscarHistoricoIndicacaoServer(String(orderId));
+        if (jaRegistrado) {
+          console.log(`ℹ️ Indicação do pedido ${orderId} já registrada; webhook repetido ignorado.`);
+        } else {
+          await obterConfigIndicacoesServer();
+          const regraIndicador = obterRegraParaUsuarioServer(trackingSrc);
+          const diasPrevistos =
+            regraIndicador.tipoBeneficio === 'dinheiro'
+              ? 0
+              : regraIndicador.diasBonusIndicador || 30;
+          let diasCreditados = 0;
+          let indicadorNome = regraIndicador.nomeInfluenciador || '';
+
+          if (diasPrevistos > 0 && firebaseAdminComCredencial) {
+            const dbAdmin = dbAdminNomeado();
             let indicadorSnapshot = await dbAdmin.collection('usuarios_profissionais').where('email', '==', trackingSrc).get();
             if (indicadorSnapshot.empty) {
               const docPorId = await dbAdmin.collection('usuarios_profissionais').doc(trackingSrc).get();
@@ -455,48 +493,51 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
                 indicadorSnapshot = { empty: false, docs: [docPorId] } as any;
               }
             }
-
             if (!indicadorSnapshot.empty) {
-              for (const indDoc of indicadorSnapshot.docs) {
-                const dadosInd = indDoc.data() || {};
-                const validadeAtual = dadosInd.planoValidade ? new Date(dadosInd.planoValidade).getTime() : 0;
-                const baseTempo = (validadeAtual > Date.now()) ? validadeAtual : Date.now();
-                const novaValidadeIndicador = new Date(baseTempo + diasBonus * 24 * 60 * 60 * 1000).toISOString();
-
-                await indDoc.ref.set({
-                  planoValidade: novaValidadeIndicador,
-                  planoStatus: 'ativo',
-                  totalIndicacoesGanhas: (dadosInd.totalIndicacoesGanhas || 0) + 1,
-                  diasBonusAcumulados: (dadosInd.diasBonusAcumulados || 0) + diasBonus,
-                  updatedAt: new Date().toISOString()
-                }, { merge: true });
-
-                console.log(`🎁 Indicação Premiada! ${dadosInd.email || trackingSrc} recebeu +${diasBonus} dias de bônus (nova validade: ${novaValidadeIndicador})`);
-
-                await registrarConversaoIndicacaoServer({
-                  indicadorEmail: dadosInd.email || trackingSrc,
-                  indicadorNome: dadosInd.nomeCompleto || dadosInd.nome || '',
-                  indicadoEmail: email,
-                  indicadoNome: nome,
-                  planoId,
-                  valorCentavos,
-                  diasConcedidos: diasBonus,
-                  cupomUtilizado: regraIndicador.codigoCupom
-                });
-              }
+              const indDoc = indicadorSnapshot.docs[0];
+              const dadosInd = indDoc.data() || {};
+              const validadeAtual = dadosInd.planoValidade ? new Date(dadosInd.planoValidade).getTime() : 0;
+              const baseTempo = (validadeAtual > Date.now()) ? validadeAtual : Date.now();
+              const novaValidadeIndicador = new Date(baseTempo + diasPrevistos * 24 * 60 * 60 * 1000).toISOString();
+              await indDoc.ref.set({
+                planoValidade: novaValidadeIndicador,
+                planoStatus: 'ativo',
+                totalIndicacoesGanhas: (dadosInd.totalIndicacoesGanhas || 0) + 1,
+                diasBonusAcumulados: (dadosInd.diasBonusAcumulados || 0) + diasPrevistos,
+                updatedAt: new Date().toISOString()
+              }, { merge: true });
+              diasCreditados = diasPrevistos;
+              indicadorNome = dadosInd.nomeCompleto || dadosInd.nome || indicadorNome;
+              console.log(`🎁 Indicação Premiada! ${dadosInd.email || trackingSrc} recebeu +${diasPrevistos} dias de bônus (nova validade: ${novaValidadeIndicador})`);
             } else {
-              console.log(`ℹ️ Indicador com código/e-mail ${trackingSrc} não encontrado para crédito de bônus imediato.`);
+              console.log(`ℹ️ Indicador ${trackingSrc} não encontrado para crédito de dias; venda registrada mesmo assim.`);
             }
-          } catch (indErr) {
-            console.error('Erro ao processar bônus do programa de indicação:', indErr);
+          } else if (diasPrevistos > 0) {
+            console.log(`ℹ️ Dias bônus de ${trackingSrc} não creditados: sem credencial do servidor. Comissão/histórico registrados.`);
+          }
+
+          const { item, criado } = await registrarConversaoIndicacaoServer({
+            indicadorEmail: trackingSrc,
+            indicadorNome,
+            indicadoEmail: email,
+            indicadoNome: nome,
+            planoId,
+            valorCentavos,
+            diasConcedidos: diasCreditados,
+            cupomUtilizado: regraIndicador.codigoCupom,
+            kiwifyOrderId: String(orderId),
+            tipoBeneficio: regraIndicador.tipoBeneficio,
+            porcentagemComissao: regraIndicador.porcentagemComissao
+          });
+          if (criado) {
+            console.log(`🧾 Indicação registrada: ${trackingSrc} -> ${email} (${planoId}, comissão ${item.comissaoCentavos} centavos).`);
           }
         }
-      } catch (adminErr) {
-        // Não perde a venda: cai para a pendente via REST abaixo.
-        console.error('Erro no caminho admin do webhook Kiwify, usando pendente via REST:', adminErr);
+      } catch (indErr) {
+        // Não derruba a ativação do plano da compradora por falha no
+        // registro da indicação; o erro fica no log para conferência.
+        console.error('Erro ao registrar indicação/comissão:', indErr);
       }
-    } else if (isAprovado && trackingSrc && trackingSrc !== email) {
-      console.log(`ℹ️ Bônus Indique & Ganhe para ${trackingSrc} fica pendente: sem credencial do servidor para creditar direto.`);
     }
 
     if (!gravouDireto) {

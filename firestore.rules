@@ -520,6 +520,67 @@ service cloud.firestore {
         || (request.auth != null && request.auth.token.email == email);
     }
 
+    // Indicações, cupons e comissões (Indique & Ganhe).
+    // - indicacoes: leitura pública (o webhook lê via REST para calcular
+    //   dias/comissão; NÃO contém chave Pix), escrita só admin.
+    // - indicacoes_privado: só admin (chaves Pix das parceiras).
+    match /configuracoes_sistema/{docId} {
+      allow get: if docId == 'indicacoes' || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && docId in ['indicacoes', 'indicacoes_privado'];
+      allow delete: if isAdmin();
+    }
+
+    // Histórico de vendas indicadas. O webhook Kiwify (sem login, via REST)
+    // cria o documento {kiwifyOrderId} com formato fechado e validado —
+    // mesmo padrão de assinaturas_pendentes. Admin lê tudo e marca pago;
+    // a parceira lê só as vendas dela. Reembolso pelo webhook só pode
+    // zerar a comissão daquela venda, sem tocar nos outros campos.
+    function isValidHistoricoIndicacao(data, docId) {
+      return data.keys().hasOnly(['id', 'data', 'indicadorEmail', 'indicadorNome', 'indicadoEmail', 'indicadoNome', 'planoId', 'valorCentavos', 'diasConcedidos', 'cupomUtilizado', 'status', 'kiwifyOrderId', 'tipoBeneficio', 'porcentagemComissao', 'comissaoCentavos', 'comissaoStatus', 'comissaoPagaEm', 'updatedAt']) &&
+             data.id == docId &&
+             data.kiwifyOrderId == docId &&
+             data.data is string && data.data.size() <= 64 &&
+             data.indicadorEmail is string && data.indicadorEmail.size() <= 254 &&
+             data.indicadoEmail is string && data.indicadoEmail.size() <= 254 &&
+             data.indicadorEmail != data.indicadoEmail &&
+             data.planoId in ['degustacao', 'mensal', 'anual'] &&
+             data.status == 'aprovado' &&
+             data.valorCentavos is number && data.valorCentavos >= 0 && data.valorCentavos <= 10000000 &&
+             data.diasConcedidos is number && data.diasConcedidos >= 0 && data.diasConcedidos <= 365 &&
+             data.comissaoCentavos is number && data.comissaoCentavos >= 0 &&
+             data.comissaoCentavos <= data.valorCentavos &&
+             (data.planoId != 'degustacao' || data.comissaoCentavos == 0) &&
+             data.comissaoStatus in ['pendente', 'sem_comissao'] &&
+             (data.comissaoCentavos > 0 || data.comissaoStatus == 'sem_comissao') &&
+             (!('indicadorNome' in data) || (data.indicadorNome is string && data.indicadorNome.size() <= 200)) &&
+             (!('indicadoNome' in data) || (data.indicadoNome is string && data.indicadoNome.size() <= 200)) &&
+             (!('cupomUtilizado' in data) || (data.cupomUtilizado is string && data.cupomUtilizado.size() <= 64)) &&
+             (!('tipoBeneficio' in data) || data.tipoBeneficio in ['dias', 'dinheiro', 'ambos']) &&
+             (!('porcentagemComissao' in data) || data.porcentagemComissao == null
+               || (data.porcentagemComissao is number && data.porcentagemComissao > 0 && data.porcentagemComissao <= 100));
+    }
+
+    match /historico_indicacoes/{docId} {
+      // get aberto só para quem conhece o ID do pedido Kiwify: é assim que
+      // o webhook (sem login) confere idempotência antes de creditar dias.
+      // A listagem continua restrita a admin/dona das vendas.
+      allow get: if true;
+      allow list: if isAdmin()
+        || (request.auth != null
+            && resource.data.indicadorEmail == request.auth.token.email);
+      allow create: if isAdmin() || isValidHistoricoIndicacao(incoming(), docId);
+      allow update: if isAdmin()
+        || (existing().status == 'aprovado'
+            && incoming().diff(existing()).affectedKeys()
+                 .hasOnly(['status', 'comissaoCentavos', 'comissaoStatus', 'comissaoPagaEm', 'updatedAt'])
+            && incoming().status == 'reembolsado'
+            && incoming().comissaoCentavos == 0
+            && incoming().comissaoStatus == 'sem_comissao');
+      allow delete: if isAdmin();
+    }
+
     // Registro de uso de IA: leitura só pelo próprio usuário; escrita false (restrita ao backend)
     match /uso_ia/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
