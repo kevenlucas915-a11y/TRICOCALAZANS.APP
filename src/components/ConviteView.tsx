@@ -103,6 +103,20 @@ export const ConviteView: React.FC<ConviteViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [estaAutenticado, usuarioAtual?.uid, campanha?.estado, codigo]);
 
+  // Sucesso ou erro definitivo (ex.: já tem plano ativo): vai direto ao painel,
+  // sem ficar preso no spinner da página do convite
+  useEffect(() => {
+    if (!estaAutenticado) return;
+    if (sucesso) {
+      onIrParaPainel();
+      return;
+    }
+    if (erro && ERROS_DEFINITIVOS_CONVITE.has(erro.codigoErro)) {
+      onIrParaPainel();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [estaAutenticado, sucesso, erro]);
+
   const estadoBloqueado = campanha && campanha.estado !== 'ativa';
   const textoEstado =
     campanha?.estado === 'esgotada'
@@ -240,7 +254,14 @@ export const ConviteView: React.FC<ConviteViewProps> = ({
                   Conhecer os planos
                 </button>
               </div>
-            ) : estaAutenticado ? (
+            ) : estaAutenticado && erro ? (
+                <button
+                  onClick={onIrParaPainel}
+                  className="w-full py-3.5 rounded-2xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  Entrar na plataforma
+                </button>
+              ) : estaAutenticado ? (
               <div className="py-4 text-center text-slate-400 text-xs flex flex-col items-center gap-3">
                 <div className="w-6 h-6 border-2 border-teal-500 border-t-transparent rounded-full animate-spin" />
                 <span>{resgatando ? 'Liberando seu acesso...' : 'Preparando seu acesso...'}</span>
