@@ -34,6 +34,8 @@ import {
 import { PortalPacienteView } from './components/PortalPacienteView';
 import { FluxoClinicoStepper } from './components/FluxoClinicoStepper';
 import { ModalFechamentoConsulta } from './components/ModalFechamentoConsulta';
+import { atualizarStatusAtendimento } from './services/pacientes';
+import { pacienteVisivelNaConsulta } from './utils/fluxoPacientes';
 import { 
   BookOpen, 
   Camera, 
@@ -288,11 +290,20 @@ export default function App() {
   // uma conta nova herdar o paciente ativo de outra conta no mesmo aparelho.
   const [pacienteAtivoAtendimento, setPacienteAtivoAtendimento] = useState<Paciente | null>(null);
   const pacienteAtivoCarregadoParaUid = useRef<string | null>(null);
+  // Consulta aberta explicitamente NESTA sessão (seletor, fila ou Nova
+  // consulta). Sem isso, nenhum nome aparece na anamnese/captura/barra do
+  // fluxo: abrir a aba mostra o seletor vazio, mesmo que exista paciente
+  // ativo restaurado do aparelho ou de uma consulta anterior.
+  const [consultaAbertaNestaSessao, setConsultaAbertaNestaSessao] = useState(false);
+  const pacienteVisivel = pacienteVisivelNaConsulta(pacienteAtivoAtendimento, consultaAbertaNestaSessao);
 
   // Carregar o paciente ativo salvo DESTA conta ao logar/trocar de conta
   useEffect(() => {
     const uid = usuarioAtual?.uid || null;
     pacienteAtivoCarregadoParaUid.current = null;
+    // Restaurar do aparelho não é abrir consulta: a anamnese abre neutra,
+    // com o seletor vazio, até a pessoa escolher o paciente.
+    setConsultaAbertaNestaSessao(false);
     if (typeof window === 'undefined' || !window.localStorage) return;
     // Chave legada global: descarta para não vazar paciente entre contas
     window.localStorage.removeItem('trico_paciente_ativo_v2');
@@ -343,9 +354,9 @@ export default function App() {
       if (detail?.paciente) {
         setDadosFechamentoConsulta(detail);
         setModalFechamentoConsultaAberto(true);
-      } else if (pacienteAtivoAtendimento) {
+      } else if (pacienteVisivel) {
         setDadosFechamentoConsulta({
-          paciente: pacienteAtivoAtendimento,
+          paciente: pacienteVisivel,
           fotosIniciais: detail?.fotosIniciais,
           metricasIniciais: detail?.metricasIniciais
         });
@@ -354,28 +365,30 @@ export default function App() {
     };
     window.addEventListener('trico-abrir-fechamento-consulta', handler);
     return () => window.removeEventListener('trico-abrir-fechamento-consulta', handler);
-  }, [pacienteAtivoAtendimento]);
+  }, [pacienteVisivel]);
 
-  const [pacienteSelecionadoParaCaptura, setPacienteSelecionadoParaCaptura] = useState<{ id: string; nome: string } | null>(() => {
-    if (pacienteAtivoAtendimento) return { id: pacienteAtivoAtendimento.id, nome: pacienteAtivoAtendimento.nome };
-    return null;
-  });
-  const [pacienteParaAnamnese, setPacienteParaAnamnese] = useState<Paciente | null>(() => pacienteAtivoAtendimento);
-  // Mantém anamnese/captura alinhadas ao paciente ativo restaurado da conta
+  const [pacienteSelecionadoParaCaptura, setPacienteSelecionadoParaCaptura] = useState<{ id: string; nome: string } | null>(null);
+  const [pacienteParaAnamnese, setPacienteParaAnamnese] = useState<Paciente | null>(null);
+  // Anamnese/captura só recebem paciente de consulta aberta explicitamente
+  // nesta sessão. Paciente restaurado do aparelho NÃO pré-preenche o
+  // seletor (senão parece que a ficha já foi preenchida para outra pessoa).
   useEffect(() => {
-    setPacienteParaAnamnese(pacienteAtivoAtendimento);
-    setPacienteSelecionadoParaCaptura(
-      pacienteAtivoAtendimento
-        ? { id: pacienteAtivoAtendimento.id, nome: pacienteAtivoAtendimento.nome }
-        : null
-    );
-  }, [pacienteAtivoAtendimento]);
+    if (!consultaAbertaNestaSessao) {
+      setPacienteParaAnamnese(null);
+      setPacienteSelecionadoParaCaptura(null);
+    }
+  }, [consultaAbertaNestaSessao, pacienteAtivoAtendimento]);
 
   const [sessaoSelecionadaParaBancadaId, setSessaoSelecionadaParaBancadaId] = useState<string | null>(null);
+  const [consultaNonce, setConsultaNonce] = useState(0);
+  const [sinalSeletorNovaConsulta, setSinalSeletorNovaConsulta] = useState(0);
   const [modoBancadaAtual, setModoBancadaAtual] = useState<'registro' | 'analise'>('registro');
 
   // Função centralizada para definir paciente ativo em atendimento
   const handleDefinirPacienteAtivo = (pac: Paciente | null) => {
+    // Definir paciente ativo é sempre uma escolha explícita (seletor da
+    // anamnese, fila, Nova consulta); limpar volta ao estado neutro.
+    setConsultaAbertaNestaSessao(!!pac);
     setPacienteAtivoAtendimento(pac);
     setPacienteParaAnamnese(pac);
     if (pac) {
@@ -383,6 +396,48 @@ export default function App() {
     } else {
       setPacienteSelecionadoParaCaptura(null);
     }
+  };
+
+  /**
+   * Inicia a consulta do dia de um paciente (novo ou retorno):
+   * marca em_atendimento, limpa os estados da consulta anterior
+   * (nonce remonta anamnese/captura) e abre a ficha de anamnese.
+   */
+  const handleIniciarNovaConsulta = (paciente: Paciente) => {
+    const emAtendimento: Paciente = {
+      ...paciente,
+      statusAtendimento: 'em_atendimento',
+      atendimentoIniciadoEm: new Date().toISOString()
+    };
+    handleDefinirPacienteAtivo(emAtendimento);
+    setSessaoSelecionadaParaBancadaId(null);
+    setModoBancadaAtual('registro');
+    setConsultaNonce((n) => n + 1);
+    atualizarStatusAtendimento(paciente, 'em_atendimento').catch(() => {});
+    navegarPara('anamnese');
+  };
+
+  /**
+   * Encerra o atendimento atual e DESTRAVA o fluxo: o que foi preenchido
+   * já está salvo (rascunho da ficha é automático por paciente), o paciente
+   * ativo é limpo, a barra do fluxo some e abre o seletor da próxima
+   * consulta. Finalizado = consulta do dia concluída; sair sem finalizar
+   * devolve o paciente para a fila de aguardando, na posição original.
+   */
+  const handleEncerrarAtendimento = (finalizado: boolean, abrirSeletor = true) => {
+    const paciente = pacienteAtivoAtendimento;
+    if (paciente) {
+      atualizarStatusAtendimento(paciente, finalizado ? 'finalizado' : 'aguardando').catch(() => {});
+    }
+    handleDefinirPacienteAtivo(null);
+    setSessaoSelecionadaParaBancadaId(null);
+    setModoBancadaAtual('registro');
+    setConsultaNonce((n) => n + 1);
+    navegarPara('pacientes');
+    if (abrirSeletor) {
+      setSinalSeletorNovaConsulta((n) => n + 1);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Passo atual do fluxo guiado (1: Paciente, 2: Anamnese, 3: Registro de Fotos por Área, 4: Contagem & Consulta)
@@ -579,6 +634,13 @@ export default function App() {
 
   // Iniciar exame/captura com paciente pré-selecionado (Modo Registro de Fotos)
   const handleIniciarCapturaPaciente = (paciente: { id: string; nome: string } | Paciente) => {
+    if (pacienteAtivoAtendimento?.id !== paciente.id || !consultaAbertaNestaSessao) {
+      setConsultaNonce((n) => n + 1);
+      setSessaoSelecionadaParaBancadaId(null);
+      if ((paciente as Paciente).nome && (paciente as Paciente).createdAt) {
+        atualizarStatusAtendimento(paciente as Paciente, 'em_atendimento').catch(() => {});
+      }
+    }
     handleDefinirPacienteAtivo(paciente as Paciente);
     setModoBancadaAtual('registro');
     navegarPara('captura');
@@ -593,6 +655,13 @@ export default function App() {
 
   // Iniciar anamnese para paciente específico
   const handleIniciarAnamnesePaciente = (paciente: Paciente | { id: string; nome: string }) => {
+    if (pacienteAtivoAtendimento?.id !== paciente.id || !consultaAbertaNestaSessao) {
+      setConsultaNonce((n) => n + 1);
+      setSessaoSelecionadaParaBancadaId(null);
+      if ((paciente as Paciente).createdAt) {
+        atualizarStatusAtendimento(paciente as Paciente, 'em_atendimento').catch(() => {});
+      }
+    }
     handleDefinirPacienteAtivo(paciente as Paciente);
     navegarPara('anamnese');
   };
@@ -1523,19 +1592,20 @@ export default function App() {
         )}
 
         {/* BARRA DO FLUXO CLÍNICO GUIADO (PASSO 1: PACIENTE -> PASSO 2: ANAMNESE -> PASSO 3: TRICOSCOPIA) */}
-        {estaAutenticado && pacienteAtivoAtendimento !== null && (
+        {estaAutenticado && pacienteVisivel !== null && (
           <FluxoClinicoStepper
             passoAtual={passoAtualFluxo}
-            pacienteAtivo={pacienteAtivoAtendimento}
+            pacienteAtivo={pacienteVisivel}
             onNavegarPasso={handleNavegarPassoFluxo}
             onTrocarPaciente={() => {
-              setTelaAtiva('pacientes');
+              navegarPara('pacientes');
+              setSinalSeletorNovaConsulta((n) => n + 1);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            onLimparPacienteAtivo={() => handleDefinirPacienteAtivo(null)}
+            onLimparPacienteAtivo={() => handleEncerrarAtendimento(false)}
             onFinalizarConsulta={() => {
-              if (pacienteAtivoAtendimento) {
-                setDadosFechamentoConsulta({ paciente: pacienteAtivoAtendimento });
+              if (pacienteVisivel) {
+                setDadosFechamentoConsulta({ paciente: pacienteVisivel });
                 setModalFechamentoConsultaAberto(true);
               }
             }}
@@ -1593,7 +1663,8 @@ export default function App() {
 
           {telaAtiva === 'anamnese' && (
             <AnamneseView
-              pacientePreSelecionado={pacienteParaAnamnese ? (pacienteParaAnamnese as any) : null}
+              key={`anamnese-${pacienteVisivelNaConsulta(pacienteParaAnamnese, consultaAbertaNestaSessao)?.id || 'sem-paciente'}-${consultaNonce}`}
+              pacientePreSelecionado={pacienteVisivelNaConsulta(pacienteParaAnamnese, consultaAbertaNestaSessao) as any}
               onVoltarParaPainel={() => {
                 mudarTela('painel');
               }}
@@ -1636,8 +1707,9 @@ export default function App() {
 
           {telaAtiva === 'captura' && (
             <MinhaCapturaView
+              key={`captura-${pacienteVisivelNaConsulta(pacienteSelecionadoParaCaptura, consultaAbertaNestaSessao)?.id || 'sem-paciente'}-${consultaNonce}`}
               onSelecionarCaso={handleAbrirCaso}
-              pacienteInicial={pacienteSelecionadoParaCaptura}
+              pacienteInicial={pacienteVisivelNaConsulta(pacienteSelecionadoParaCaptura, consultaAbertaNestaSessao)}
               sessaoInicialId={sessaoSelecionadaParaBancadaId}
               onLimparSessaoInicial={() => setSessaoSelecionadaParaBancadaId(null)}
               modoInicial={modoBancadaAtual}
@@ -1654,8 +1726,12 @@ export default function App() {
           {(telaAtiva === 'pacientes' || telaAtiva === 'comparador' || telaAtiva === 'achados') && (
             <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6">
               <PacientesView
-                pacienteAtivoId={pacienteAtivoAtendimento?.id || null}
+                pacienteAtivoId={pacienteVisivel?.id || null}
                 onDefinirPacienteAtivo={handleDefinirPacienteAtivo}
+                onIniciarNovaConsulta={handleIniciarNovaConsulta}
+                onEncerrarAtendimento={handleEncerrarAtendimento}
+                sinalSeletorNovaConsulta={sinalSeletorNovaConsulta}
+                onConsumirSinalSeletor={() => setSinalSeletorNovaConsulta(0)}
                 onIniciarCapturaPaciente={handleIniciarCapturaPaciente}
                 onIniciarAnamnese={(paciente) => handleIniciarAnamnesePaciente(paciente)}
                 onCarregarSessaoNaBancada={handleCarregarSessaoNaBancada}
@@ -1787,14 +1863,14 @@ export default function App() {
       />
 
       {/* Modal Global de Fechamento de Consulta em 1 Clique (Resumo Integrado) */}
-      {modalFechamentoConsultaAberto && (dadosFechamentoConsulta?.paciente || pacienteAtivoAtendimento) && (
+      {modalFechamentoConsultaAberto && (dadosFechamentoConsulta?.paciente || pacienteVisivel) && (
         <ModalFechamentoConsulta
           aberto={modalFechamentoConsultaAberto}
           onFechar={() => {
             setModalFechamentoConsultaAberto(false);
             setDadosFechamentoConsulta(null);
           }}
-          paciente={dadosFechamentoConsulta?.paciente || (pacienteAtivoAtendimento as Paciente)}
+          paciente={dadosFechamentoConsulta?.paciente || (pacienteVisivel as Paciente)}
           profissional={usuarioAtual}
           consultaExistente={dadosFechamentoConsulta?.consultaExistente}
           fotosIniciais={dadosFechamentoConsulta?.fotosIniciais}
@@ -1802,6 +1878,7 @@ export default function App() {
           onConsultaConcluida={(_cons) => {
             setModalFechamentoConsultaAberto(false);
             setDadosFechamentoConsulta(null);
+            handleEncerrarAtendimento(true);
           }}
         />
       )}
