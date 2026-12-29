@@ -16,10 +16,13 @@ import {
   Tag,
   Clock,
   Calendar,
-  HelpCircle
+  HelpCircle,
+  BadgeDollarSign
 } from 'lucide-react';
-import type { ConfigIndicacoes, RegraInfluenciador, ItemHistoricoIndicacao } from '../types/indicacoes.ts';
-import { buscarConfigIndicacoes, salvarConfigIndicacoes, buscarTodasIndicacoes } from '../services/indicacoesService.ts';
+import type { ConfigIndicacoes, RegraInfluenciador, ItemHistoricoIndicacao, TipoBeneficioIndicacao } from '../types/indicacoes.ts';
+import { buscarConfigIndicacoes, salvarConfigIndicacoes, buscarTodasIndicacoes, marcarComissaoPaga, marcarComissoesPagas } from '../services/indicacoesService.ts';
+import { ComissoesIndicacoesAdmin } from './ComissoesIndicacoesAdmin.tsx';
+import { formatarReais, porcentagemComissaoValida, tipoBeneficioDaRegra } from '../utils/comissoesIndicacoes.ts';
 
 interface ModalConfigurarIndicacoesProps {
   isOpen: boolean;
@@ -30,7 +33,7 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
   isOpen,
   onClose
 }) => {
-  const [abaAtiva, setAbaAtiva] = useState<'geral' | 'influenciadores' | 'historico'>('geral');
+  const [abaAtiva, setAbaAtiva] = useState<'geral' | 'influenciadores' | 'comissoes' | 'historico'>('geral');
   const [carregando, setCarregando] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [sucessoMsg, setSucessoMsg] = useState('');
@@ -54,6 +57,10 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
   const [infDiasBonus, setInfDiasBonus] = useState<number>(30);
   const [infLinkMensal, setInfLinkMensal] = useState('');
   const [infLinkAnual, setInfLinkAnual] = useState('');
+  const [infTipoBeneficio, setInfTipoBeneficio] = useState<TipoBeneficioIndicacao>('dias');
+  // Texto para permitir campo vazio: sem % definida = sem comissão.
+  const [infPorcentagemComissao, setInfPorcentagemComissao] = useState<string>('');
+  const [infChavePix, setInfChavePix] = useState('');
   const [editandoId, setEditandoId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -116,6 +123,9 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
     setInfDiasBonus(30);
     setInfLinkMensal('');
     setInfLinkAnual('');
+    setInfTipoBeneficio('dias');
+    setInfPorcentagemComissao('');
+    setInfChavePix('');
     setModalNovoAberto(true);
   };
 
@@ -128,12 +138,25 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
     setInfDiasBonus(inf.diasBonusIndicador);
     setInfLinkMensal(inf.linkDescontoMensal || '');
     setInfLinkAnual(inf.linkDescontoAnual || '');
+    setInfTipoBeneficio(tipoBeneficioDaRegra(inf));
+    setInfPorcentagemComissao(
+      inf.porcentagemComissao ? String(inf.porcentagemComissao) : ''
+    );
+    setInfChavePix(inf.chavePix || '');
     setModalNovoAberto(true);
   };
 
   const salvarInfluenciador = () => {
     if (!infNome.trim() || !infEmail.trim() || !infCupom.trim()) {
       alert('Por favor preencha nome, e-mail e código do cupom.');
+      return;
+    }
+    const porcentagemComissao =
+      infTipoBeneficio === 'dias'
+        ? undefined
+        : porcentagemComissaoValida(Number(infPorcentagemComissao.replace(',', '.')));
+    if (infTipoBeneficio !== 'dias' && porcentagemComissao === undefined) {
+      alert('Defina a % de comissão da parceira (entre 0,1 e 100). Sem % definida, nenhuma comissão é gerada.');
       return;
     }
 
@@ -148,6 +171,9 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
             codigoCupom: infCupom.trim().toUpperCase(),
             porcentagemDesconto: Number(infPorcentagem),
             diasBonusIndicador: Number(infDiasBonus),
+            tipoBeneficio: infTipoBeneficio,
+            porcentagemComissao,
+            chavePix: infChavePix.trim() || undefined,
             linkDescontoMensal: infLinkMensal.trim() || undefined,
             linkDescontoAnual: infLinkAnual.trim() || undefined
           };
@@ -162,6 +188,9 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
         codigoCupom: infCupom.trim().toUpperCase(),
         porcentagemDesconto: Number(infPorcentagem),
         diasBonusIndicador: Number(infDiasBonus),
+        tipoBeneficio: infTipoBeneficio,
+        porcentagemComissao,
+        chavePix: infChavePix.trim() || undefined,
         linkDescontoMensal: infLinkMensal.trim() || undefined,
         linkDescontoAnual: infLinkAnual.trim() || undefined,
         ativo: true,
@@ -191,6 +220,31 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
       const atualizados = influenciadores.filter(inf => inf.id !== id);
       setInfluenciadores(atualizados);
       handleSalvarConfigGeral(atualizados);
+    }
+  };
+
+  const recarregarHistorico = async () => {
+    const hist = await buscarTodasIndicacoes();
+    setHistorico(hist || []);
+  };
+
+  const handleMarcarComissoesPagas = async (itemIds: string[]) => {
+    try {
+      await marcarComissoesPagas(itemIds);
+      await recarregarHistorico();
+      setSucessoMsg('Comissões marcadas como pagas.');
+      setTimeout(() => setSucessoMsg(''), 4000);
+    } catch (e: any) {
+      setErroMsg(`Não foi possível marcar como pago: ${e?.code || e?.message || e}`);
+    }
+  };
+
+  const handleMarcarComissaoPaga = async (itemId: string, pago: boolean) => {
+    try {
+      await marcarComissaoPaga(itemId, pago);
+      await recarregarHistorico();
+    } catch (e: any) {
+      setErroMsg(`Não foi possível atualizar a comissão: ${e?.code || e?.message || e}`);
     }
   };
 
@@ -250,6 +304,18 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
           >
             <Users className="w-4 h-4" />
             Influenciadores & Parceiros ({influenciadores.length})
+          </button>
+
+          <button
+            onClick={() => setAbaAtiva('comissoes')}
+            className={`px-4 py-2.5 text-xs font-semibold rounded-t-xl border-b-2 transition-all flex items-center gap-2 ${
+              abaAtiva === 'comissoes'
+                ? 'border-teal-600 text-teal-700 dark:text-teal-400 bg-white dark:bg-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <BadgeDollarSign className="w-4 h-4" />
+            Comissões
           </button>
 
           <button
@@ -481,7 +547,13 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
                         </div>
 
                         <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-slate-500">+{inf.diasBonusIndicador || 30} dias bônus</span>
+                          <span className="text-[11px] text-slate-500">
+                            {tipoBeneficioDaRegra(inf) === 'dinheiro'
+                              ? `comissão ${inf.porcentagemComissao || 0}%`
+                              : tipoBeneficioDaRegra(inf) === 'ambos'
+                                ? `+${inf.diasBonusIndicador || 30} dias + comissão ${inf.porcentagemComissao || 0}%`
+                                : `+${inf.diasBonusIndicador || 30} dias bônus`}
+                          </span>
                           <button
                             onClick={() => toggleAtivoInfluenciador(inf.id)}
                             className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-colors ${
@@ -499,6 +571,13 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
                 </div>
               )}
             </div>
+          ) : abaAtiva === 'comissoes' ? (
+            <ComissoesIndicacoesAdmin
+              historico={historico}
+              influenciadores={influenciadores}
+              onMarcarPagas={handleMarcarComissoesPagas}
+              onMarcarPaga={handleMarcarComissaoPaga}
+            />
           ) : (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
@@ -550,6 +629,14 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
                           </td>
                           <td className="p-3 font-mono font-bold text-slate-600 dark:text-slate-300">
                             {h.cupomUtilizado || '-'}
+                          </td>
+                          <td className="p-3">{formatarReais(h.valorCentavos)}</td>
+                          <td className="p-3 font-bold">
+                            {h.status === 'reembolsado'
+                              ? 'reembolsado'
+                              : (h.comissaoCentavos || 0) > 0
+                                ? `${formatarReais(h.comissaoCentavos)} (${h.comissaoStatus === 'pago' ? 'pago' : 'pendente'})`
+                                : '—'}
                           </td>
                           <td className="p-3">
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
@@ -652,6 +739,56 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
                   />
                   <span className="text-[10px] text-slate-500">Padrão: 30 dias para cada assinatura realizada com o cupom.</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                      Benefício da Parceira
+                    </label>
+                    <select
+                      value={infTipoBeneficio}
+                      onChange={e => setInfTipoBeneficio(e.target.value as TipoBeneficioIndicacao)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
+                    >
+                      <option value="dias">Dias bônus</option>
+                      <option value="dinheiro">Comissão em dinheiro</option>
+                      <option value="ambos">Dias + comissão</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                      % de Comissão (mensal/anual)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={infPorcentagemComissao}
+                      onChange={e => setInfPorcentagemComissao(e.target.value)}
+                      disabled={infTipoBeneficio === 'dias'}
+                      placeholder="Ex: 20"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold disabled:opacity-40"
+                    />
+                  </div>
+                </div>
+                <span className="text-[10px] text-slate-500 block -mt-1">
+                  Porcentagem 100% alterável, sem padrão: vale sobre o valor pago
+                  em mensal/anual. Degustação conta como indicação, sem comissão.
+                  Mudar depois não altera venda já registrada.
+                </span>
+
+                <div>
+                  <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Chave Pix (opcional, só admin vê)
+                  </label>
+                  <input
+                    type="text"
+                    value={infChavePix}
+                    onChange={e => setInfChavePix(e.target.value)}
+                    placeholder="E-mail, CPF, telefone ou chave aleatória"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
                 </div>
 
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">

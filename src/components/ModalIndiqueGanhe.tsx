@@ -21,6 +21,7 @@ import {
   gerarMensagemWhatsApp 
 } from '../services/indicacoesService.ts';
 import type { MetricasIndicadorUsuario } from '../types/indicacoes.ts';
+import { comissaoDoItem, formatarReais } from '../utils/comissoesIndicacoes.ts';
 
 interface ModalIndiqueGanheProps {
   isOpen: boolean;
@@ -42,6 +43,10 @@ export const ModalIndiqueGanhe: React.FC<ModalIndiqueGanheProps> = ({
     ehInfluenciador: false,
     porcentagemDesconto: 10,
     codigoCupom: 'TRICO10',
+    tipoBeneficio: 'dias',
+    diasBonusIndicador: 30,
+    comissaoPendenteCentavos: 0,
+    comissaoPagaCentavos: 0,
     historico: []
   });
 
@@ -122,7 +127,14 @@ export const ModalIndiqueGanhe: React.FC<ModalIndiqueGanheProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Seus colegas ganham <strong className="text-teal-700 dark:text-teal-300 font-bold">{metricas.porcentagemDesconto}% de desconto</strong> e você ganha <strong className="text-teal-700 dark:text-teal-300 font-bold">+30 dias</strong> de acesso!
+                Seus colegas ganham <strong className="text-teal-700 dark:text-teal-300 font-bold">{metricas.porcentagemDesconto}% de desconto</strong> e você ganha{' '}
+                <strong className="text-teal-700 dark:text-teal-300 font-bold">
+                  {metricas.tipoBeneficio === 'dinheiro'
+                    ? `${metricas.porcentagemComissao || 0}% de comissão`
+                    : metricas.tipoBeneficio === 'ambos'
+                      ? `+${metricas.diasBonusIndicador} dias e ${metricas.porcentagemComissao || 0}% de comissão`
+                      : `+${metricas.diasBonusIndicador} dias de acesso`}
+                </strong>!
               </p>
             </div>
           </div>
@@ -148,11 +160,20 @@ export const ModalIndiqueGanhe: React.FC<ModalIndiqueGanheProps> = ({
             </div>
 
             <div className="p-3.5 rounded-2xl bg-emerald-50/60 dark:bg-slate-800/60 border border-emerald-200/50 dark:border-emerald-500/20 text-center">
-              <span className="text-[11px] font-semibold text-slate-500 block mb-0.5">Dias Ganhos</span>
+              <span className="text-[11px] font-semibold text-slate-500 block mb-0.5">
+                {metricas.tipoBeneficio === 'dinheiro' ? 'Comissão a Receber' : 'Dias Ganhos'}
+              </span>
               <div className="text-xl font-extrabold text-emerald-800 dark:text-emerald-300 flex items-center justify-center gap-1">
                 <Clock className="w-4 h-4 text-emerald-600" />
-                +{metricas.diasGanhosTotal}d
+                {metricas.tipoBeneficio === 'dinheiro'
+                  ? formatarReais(metricas.comissaoPendenteCentavos)
+                  : `+${metricas.diasGanhosTotal}d`}
               </div>
+              {metricas.tipoBeneficio !== 'dias' && metricas.comissaoPagaCentavos > 0 && (
+                <span className="text-[10px] text-slate-500 block">
+                  Já recebido: {formatarReais(metricas.comissaoPagaCentavos)}
+                </span>
+              )}
             </div>
 
             <div className="p-3.5 rounded-2xl bg-cyan-50/60 dark:bg-slate-800/60 border border-cyan-200/50 dark:border-cyan-500/20 text-center">
@@ -267,7 +288,11 @@ export const ModalIndiqueGanhe: React.FC<ModalIndiqueGanheProps> = ({
                       </span>
                     </div>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
-                      +{item.diasConcedidos} dias
+                      {item.status === 'reembolsado'
+                        ? 'reembolsado'
+                        : comissaoDoItem(item) > 0
+                          ? `${formatarReais(comissaoDoItem(item))} ${item.comissaoStatus === 'pago' ? '(pago)' : '(a receber)'}`
+                          : `+${item.diasConcedidos} dias`}
                     </span>
                   </div>
                 ))}
