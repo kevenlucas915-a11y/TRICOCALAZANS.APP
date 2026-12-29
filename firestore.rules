@@ -76,13 +76,17 @@ service cloud.firestore {
 
     function isValidPaciente(data) {
       return data.keys().hasAll(['id', 'nome']) &&
-             data.keys().hasOnly(['id', 'nome', 'telefone', 'email', 'dataNascimento', 'genero', 'queixaPrincipal', 'historicoClinico', 'userId', 'profissionalUid', 'pacienteUid', 'portalAtivo', 'portalConviteToken', 'portalConviteExpiraEm', 'portalAtivadoEm', 'consentimentoIaExames', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'nome', 'telefone', 'email', 'dataNascimento', 'genero', 'queixaPrincipal', 'historicoClinico', 'userId', 'profissionalUid', 'pacienteUid', 'portalAtivo', 'portalConviteToken', 'portalConviteExpiraEm', 'portalAtivadoEm', 'consentimentoIaExames', 'statusAtendimento', 'chegouEm', 'atendimentoIniciadoEm', 'ultimaConsultaFinalizadaEm', 'createdAt', 'updatedAt']) &&
              data.id is string && data.id.size() <= 128 &&
              data.nome is string && data.nome.size() <= 200 &&
              (!('telefone' in data) || (data.telefone is string && data.telefone.size() <= 50)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
              (!('dataNascimento' in data) || (data.dataNascimento is string && data.dataNascimento.size() <= 30)) &&
              (!('genero' in data) || (data.genero is string && data.genero.size() <= 30)) &&
+             (!('statusAtendimento' in data) || data.statusAtendimento in ['aguardando', 'em_atendimento', 'finalizado']) &&
+             (!('chegouEm' in data) || (data.chegouEm is string && data.chegouEm.size() <= 64)) &&
+             (!('atendimentoIniciadoEm' in data) || (data.atendimentoIniciadoEm is string && data.atendimentoIniciadoEm.size() <= 64)) &&
+             (!('ultimaConsultaFinalizadaEm' in data) || (data.ultimaConsultaFinalizadaEm is string && data.ultimaConsultaFinalizadaEm.size() <= 64)) &&
              (!('queixaPrincipal' in data) || (data.queixaPrincipal is string && data.queixaPrincipal.size() <= 1000)) &&
              (!('historicoClinico' in data) || (data.historicoClinico is string && data.historicoClinico.size() <= 3000)) &&
              (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
