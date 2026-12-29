@@ -1,3 +1,6 @@
+/** Estado do paciente na fila do dia (separa cadastro de consulta). */
+export type StatusAtendimentoPaciente = 'aguardando' | 'em_atendimento' | 'finalizado';
+
 export interface Paciente {
   id: string;
   userId?: string; // ID do profissional que atende o paciente
@@ -19,6 +22,12 @@ export interface Paciente {
   bairro?: string;
   cep?: string;
   profissao?: string;
+  /** Fila do dia: aguardando (recepção) -> em_atendimento -> finalizado. */
+  statusAtendimento?: StatusAtendimentoPaciente;
+  /** Quando chegou na recepção (ordena a fila: primeiro a chegar, primeiro a ser chamado). */
+  chegouEm?: string;
+  atendimentoIniciadoEm?: string;
+  ultimaConsultaFinalizadaEm?: string;
   consentimentoIaExames?: {
     autorizado: boolean;
     data: string;
