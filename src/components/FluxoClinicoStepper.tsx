@@ -7,7 +7,8 @@ import {
   ArrowRight, 
   ChevronRight, 
   Check, 
-  UserX, 
+  UserX,
+  LogOut, 
   Sparkles,
   RefreshCw,
   ChevronUp,
@@ -143,7 +144,7 @@ export const FluxoClinicoStepper: React.FC<FluxoClinicoStepperProps> = ({
                   type="button"
                   onClick={onLimparPacienteAtivo}
                   className="text-slate-400 hover:text-rose-500 p-0.5 ml-0.5 shrink-0"
-                  title="Finalizar atendimento deste paciente"
+                  title="Sair da consulta (salva o preenchido e destrava o fluxo)"
                 >
                   <UserX className="w-3 h-3" />
                 </button>
@@ -282,6 +283,19 @@ export const FluxoClinicoStepper: React.FC<FluxoClinicoStepperProps> = ({
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-300" />
                 <span>Finalizar Consulta</span>
+              </button>
+            )}
+
+            {/* Sair sem finalizar: salva o rascunho, volta pra fila e destrava */}
+            {pacienteAtivo && onLimparPacienteAtivo && (
+              <button
+                type="button"
+                onClick={onLimparPacienteAtivo}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/70 dark:bg-slate-900/70 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300/80 dark:border-slate-700 text-xs font-bold transition-all ml-1 shrink-0 whitespace-nowrap"
+                title="Sair desta consulta: o que foi preenchido fica salvo, o paciente volta para a fila e o fluxo destrava para o próximo"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sair da consulta</span>
               </button>
             )}
 

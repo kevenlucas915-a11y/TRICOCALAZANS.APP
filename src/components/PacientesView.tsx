@@ -37,7 +37,11 @@ import {
   Image as ImageIcon,
   Loader2,
   Plus,
-  FileCheck2
+  FileCheck2,
+  Play,
+  Hourglass,
+  CheckCircle2,
+  LogIn
 } from 'lucide-react';
 import { Paciente, ConsultaRegistro, FotoRegistroConsulta, FotoGlobalPaciente, AnguloFotoGlobal } from '../types/paciente';
 import { RespostaAnamnese } from '../types/anamnese';
@@ -46,7 +50,8 @@ import { baixarPdfFicha, compartilharPdfFicha } from '../services/fichaPdfGenera
 import { MODELO_FICHA_AVALIACAO_CAPILAR_ID } from '../data/anamneseTemplates';
 import { useAuth } from '../context/AuthContext';
 import { 
-  listPacientes, 
+  listPacientes,
+  listarPacientesCache,
   savePaciente, 
   deletePaciente, 
   getConsultasDoPaciente, 
@@ -56,8 +61,17 @@ import {
   listFotosGlobaisDoPaciente,
   saveFotoGlobalDoPaciente,
   deleteFotoGlobalDoPaciente,
-  alternarLiberacaoFotoGlobal
+  alternarLiberacaoFotoGlobal,
+  marcarChegadaPaciente
 } from '../services/pacientes';
+import {
+  estadoFilaPaciente,
+  ordenarPacientesFila,
+  pacienteCombinaBusca,
+  rotuloEspera,
+  ROTULO_ESTADO_FILA,
+  EstadoFilaPaciente
+} from '../utils/fluxoPacientes';
 import { arquivoParaDataURL } from '../utils/imageStore';
 import { comprimirImagemArquivo } from '../utils/imageCompressor';
 import { useBackHandler } from '../utils/navigationHistory';
@@ -87,7 +101,14 @@ interface PacientesViewProps {
   onIniciarAnamnese?: (paciente: Paciente) => void;
   onNavegarParaPlanos?: () => void;
   pacienteAtivoId?: string | null;
-  onDefinirPacienteAtivo?: (paciente: Paciente) => void;
+  onDefinirPacienteAtivo?: (paciente: Paciente | null) => void;
+  /** Inicia a consulta do dia (anamnese) de um paciente novo ou retorno. */
+  onIniciarNovaConsulta?: (paciente: Paciente) => void;
+  /** Encerra o atendimento atual e destrava o fluxo. */
+  onEncerrarAtendimento?: (finalizado: boolean, abrirSeletor?: boolean) => void;
+  /** Incrementa para abrir o seletor de próxima consulta (após finalizar/sair/trocar). */
+  sinalSeletorNovaConsulta?: number;
+  onConsumirSinalSeletor?: () => void;
   abaInicial?: 'geral' | 'historico' | 'comparador' | 'exames';
 }
 
@@ -127,6 +148,10 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
   onNavegarParaPlanos,
   pacienteAtivoId,
   onDefinirPacienteAtivo,
+  onIniciarNovaConsulta,
+  onEncerrarAtendimento,
+  sinalSeletorNovaConsulta,
+  onConsumirSinalSeletor,
   abaInicial
 }) => {
   const { usuarioAtual } = useAuth();
@@ -137,6 +162,9 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
   const [consultasPaciente, setConsultasPaciente] = useState<ConsultaRegistro[]>([]);
   const [carregandoConsultas, setCarregandoConsultas] = useState(false);
   const [termoBusca, setTermoBusca] = useState('');
+  const [filtroFila, setFiltroFila] = useState<'fila' | 'todos' | 'finalizados'>('fila');
+  const [modalSeletorNovaConsulta, setModalSeletorNovaConsulta] = useState(false);
+  const [buscaSeletor, setBuscaSeletor] = useState('');
   const [abaProntuario, setAbaProntuario] = useState<'geral' | 'historico' | 'comparador' | 'exames'>(() => abaInicial || 'geral');
   const [comparadorFotoAUrl, setComparadorFotoAUrl] = useState<string | undefined>(undefined);
   const [comparadorFotoBUrl, setComparadorFotoBUrl] = useState<string | undefined>(undefined);
@@ -239,14 +267,15 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
 
   // Carregar lista de pacientes do usuário atual
   const recarregarPacientes = async () => {
+    if (!usuarioAtual?.uid) return; // sem conta carregada, não zera a lista
+    const cache = listarPacientesCache(usuarioAtual.uid);
+    if (cache.length > 0) setPacientes(cache); // fila aparece na hora, sem esperar a nuvem
     try {
-      const lista = await listPacientes(usuarioAtual?.uid);
-      setPacientes(lista);
-      if (lista.length > 0) {
-        setPacienteSelecionadoId(prev => (prev && lista.some(p => p.id === prev)) ? prev : lista[0].id);
-      } else {
-        setPacienteSelecionadoId(null);
-      }
+      const lista = await listPacientes(usuarioAtual.uid);
+      setPacientes(lista.length > 0 ? lista : cache);
+      // Não auto-seleciona ninguém: abrir a aba não pode travar o fluxo
+      // clínico num paciente qualquer. Seleção é só para ver o prontuário.
+      setPacienteSelecionadoId(prev => (prev && lista.some(p => p.id === prev)) ? prev : null);
     } catch {
       mostrarAlerta('erro', 'Erro ao carregar lista de pacientes.');
     }
@@ -259,18 +288,28 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
   // Paciente ativo atual
   const pacienteAtivo = pacientes.find(p => p.id === pacienteSelecionadoId) || null;
 
-  // Sincronizar paciente ativo com o estado global do app
-  useEffect(() => {
-    if (pacienteAtivo && onDefinirPacienteAtivo) {
-      onDefinirPacienteAtivo(pacienteAtivo);
-    }
-  }, [pacienteAtivo?.id]);
-
+  // Selecionar na lista é só ver o prontuário: NÃO define paciente ativo
+  // nem trava o fluxo. Paciente ativo só existe durante uma consulta
+  // iniciada explicitamente (Nova consulta / Iniciar atendimento).
   useEffect(() => {
     if (pacienteAtivoId && pacienteAtivoId !== pacienteSelecionadoId) {
       setPacienteSelecionadoId(pacienteAtivoId);
     }
   }, [pacienteAtivoId]);
+
+  // Abrir seletor de próxima consulta quando o App sinaliza
+  // (finalizou, saiu ou clicou em Trocar na barra do fluxo).
+  useEffect(() => {
+    if ((sinalSeletorNovaConsulta || 0) > 0) {
+      setBuscaSeletor('');
+      setModalSeletorNovaConsulta(true);
+      recarregarPacientes();
+      if (onConsumirSinalSeletor) onConsumirSinalSeletor();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sinalSeletorNovaConsulta]);
+
+  useBackHandler(modalSeletorNovaConsulta, () => setModalSeletorNovaConsulta(false), 'modalSeletorNovaConsulta');
 
   // Sincronização do botão Voltar do dispositivo para modais e sub-navegação
   useBackHandler(modalPacienteAberto, () => setModalPacienteAberto(false), 'modalPaciente');
@@ -537,16 +576,50 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
     }
   };
 
-  // Filtro de busca de pacientes
-  const pacientesFiltrados = pacientes.filter(p => {
-    const q = termoBusca.toLowerCase().trim();
-    if (!q) return true;
-    return (
-      p.nome.toLowerCase().includes(q) ||
-      (p.telefone && p.telefone.toLowerCase().includes(q)) ||
-      (p.queixaPrincipal && p.queixaPrincipal.toLowerCase().includes(q))
-    );
-  });
+  // Fila do dia + busca rápida (sem acento, por nome/telefone/queixa).
+  // Com busca digitada, procura em TODOS os pacientes; sem busca, o filtro
+  // escolhido manda: fila (aguardando+em atendimento), todos ou finalizados.
+  const agoraFila = new Date();
+  const contagemFila = {
+    aguardando: pacientes.filter(p => estadoFilaPaciente(p, agoraFila) === 'aguardando').length,
+    emAtendimento: pacientes.filter(p => estadoFilaPaciente(p, agoraFila) === 'em_atendimento').length,
+    finalizados: pacientes.filter(p => estadoFilaPaciente(p, agoraFila) === 'finalizado').length,
+    total: pacientes.length
+  };
+  const pacientesFiltrados = ordenarPacientesFila(
+    pacientes.filter(p => {
+      if (!pacienteCombinaBusca(p, termoBusca)) return false;
+      if (termoBusca.trim()) return true;
+      const estado = estadoFilaPaciente(p, agoraFila);
+      if (filtroFila === 'fila') return estado === 'aguardando' || estado === 'em_atendimento';
+      if (filtroFila === 'finalizados') return estado === 'finalizado';
+      return true;
+    }),
+    agoraFila
+  );
+  const posicaoNaFila = new Map<string, number>();
+  ordenarPacientesFila(pacientes.filter(p => estadoFilaPaciente(p, agoraFila) === 'aguardando'), agoraFila)
+    .forEach((p, i) => posicaoNaFila.set(p.id, i + 1));
+  const pacientesSeletor = ordenarPacientesFila(
+    pacientes.filter(p => pacienteCombinaBusca(p, buscaSeletor)),
+    agoraFila
+  );
+
+  const iniciarConsultaDoPaciente = (pac: Paciente) => {
+    setModalSeletorNovaConsulta(false);
+    setPacienteSelecionadoId(pac.id);
+    if (onIniciarNovaConsulta) {
+      onIniciarNovaConsulta(pac);
+    } else if (onIniciarAnamnese) {
+      onIniciarAnamnese(pac);
+    }
+  };
+
+  const handleMarcarChegada = async (pac: Paciente) => {
+    const atualizado = await marcarChegadaPaciente(pac);
+    setPacientes(prev => prev.map(p => (p.id === atualizado.id ? atualizado : p)));
+    mostrarAlerta('sucesso', `${pac.nome} entrou na fila de aguardando.`);
+  };
 
   // Abrir modal de criação
   const handleAbrirNovoPaciente = () => {
@@ -614,13 +687,20 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
         genero: formGenero,
         queixaPrincipal: formQueixa,
         historicoClinico: formHistorico,
+        // Recepção: paciente novo nasce aguardando na fila do dia.
+        // Edição preserva o estado atual da fila.
+        statusAtendimento: pacienteEmEdicao ? pacienteEmEdicao.statusAtendimento : 'aguardando',
+        chegouEm: pacienteEmEdicao ? pacienteEmEdicao.chegouEm : new Date().toISOString(),
+        atendimentoIniciadoEm: pacienteEmEdicao?.atendimentoIniciadoEm,
+        ultimaConsultaFinalizadaEm: pacienteEmEdicao?.ultimaConsultaFinalizadaEm,
         createdAt: pacienteEmEdicao ? pacienteEmEdicao.createdAt : undefined
       });
 
       const foiCriacao = !pacienteEmEdicao;
       await recarregarPacientes();
       setPacienteSelecionadoId(salvo.id);
-      onDefinirPacienteAtivo?.(salvo);
+      // Cadastrar NÃO trava o fluxo neste paciente: ele fica aguardando
+      // na fila até a tricologista iniciar a consulta dele.
       setModalPacienteAberto(false);
 
       if (foiCriacao) {
@@ -651,11 +731,10 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
       const novaLista = pacientes.filter(p => p.id !== id);
       setPacientes(novaLista);
       if (pacienteSelecionadoId === id) {
-        const novoId = novaLista[0]?.id || null;
-        setPacienteSelecionadoId(novoId);
-        if (novoId && novaLista[0]) {
-          onDefinirPacienteAtivo?.(novaLista[0]);
-        }
+        setPacienteSelecionadoId(null);
+      }
+      if (pacienteAtivoId === id) {
+        onDefinirPacienteAtivo?.(null);
       }
       setPacienteParaExcluir(null);
       if (modalPacienteAberto && pacienteEmEdicao?.id === id) {
@@ -875,26 +954,23 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <button
-            onClick={() => {
-              setPacienteParaFichaWizard(null);
-              setFichaParaEditar(null);
-              setModalFichaWizardAberta(true);
-            }}
+            onClick={handleAbrirNovoPaciente}
             className="px-4 py-2.5 rounded-2xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm shrink-0 hover:scale-[1.02]"
-            title="Preencher o cadastro do paciente e a anamnese completa juntos em uma única ficha clínica integrada"
+            title="Recepção: cadastra só nome, nascimento e telefone; o paciente entra aguardando na fila"
           >
-            <Sparkles className="w-4 h-4 text-teal-200" />
-            <span>Nova Ficha Completa (Cadastro + Anamnese)</span>
+            <UserPlus className="w-4 h-4 text-teal-200" />
+            <span>Novo paciente</span>
           </button>
 
           <button
-            onClick={handleAbrirNovoPaciente}
-            className="px-3.5 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 transition-all shrink-0 hover:scale-[1.01]"
-            title="Cadastro rápido apenas com dados básicos"
+            onClick={() => { setBuscaSeletor(''); setModalSeletorNovaConsulta(true); }}
+            className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm shrink-0 hover:scale-[1.02]"
+            title="Iniciar a consulta do dia de um paciente já cadastrado, buscando pelo nome"
           >
-            <UserPlus className="w-4 h-4 text-stone-500 dark:text-slate-400" />
-            <span>Cadastro Rápido</span>
+            <Play className="w-4 h-4 text-emerald-200" />
+            <span>Nova consulta</span>
           </button>
+
         </div>
       </div>
 
@@ -907,15 +983,43 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
             <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Buscar paciente ou queixa..."
+              placeholder="Buscar por nome, telefone ou queixa..."
               value={termoBusca}
               onChange={(e) => setTermoBusca(e.target.value)}
               className="w-full bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-stone-900 dark:text-slate-100 placeholder-stone-400 focus:outline-none focus:border-rose-400 transition-colors"
             />
           </div>
 
+          {/* Filtros da fila do dia: bater o olho e saber quem é o próximo */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {([
+              { id: 'fila' as const, rotulo: `Fila de hoje`, contagem: contagemFila.aguardando + contagemFila.emAtendimento },
+              { id: 'todos' as const, rotulo: 'Todos', contagem: contagemFila.total },
+              { id: 'finalizados' as const, rotulo: 'Finalizados hoje', contagem: contagemFila.finalizados }
+            ]).map(chip => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setFiltroFila(chip.id)}
+                className={`px-2.5 py-1.5 rounded-full text-[11px] font-bold transition-colors ${
+                  filtroFila === chip.id && !termoBusca.trim()
+                    ? 'bg-teal-700 text-white'
+                    : 'bg-stone-100 dark:bg-slate-800 text-stone-600 dark:text-slate-300 hover:bg-stone-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {chip.rotulo} · {chip.contagem}
+              </button>
+            ))}
+          </div>
+
           <div className="flex items-center justify-between text-[11px] text-stone-500 px-1 font-medium">
-            <span>Pacientes cadastrados:</span>
+            <span>
+              {termoBusca.trim()
+                ? 'Resultado da busca (todos os pacientes):'
+                : filtroFila === 'fila'
+                  ? `${contagemFila.aguardando} aguardando · ${contagemFila.emAtendimento} em atendimento`
+                  : 'Pacientes:'}
+            </span>
             <span className="font-bold text-stone-800 dark:text-slate-200">{pacientesFiltrados.length}</span>
           </div>
 
@@ -925,7 +1029,13 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
               <div className="text-center py-12 px-4 space-y-2">
                 <Users className="w-8 h-8 text-stone-300 dark:text-slate-700 mx-auto" />
                 <p className="text-xs text-stone-500 dark:text-slate-400 font-medium">
-                  {termoBusca ? 'Nenhum paciente encontrado com essa busca.' : 'Nenhum paciente cadastrado ainda.'}
+                  {termoBusca
+                    ? 'Nenhum paciente encontrado com essa busca.'
+                    : filtroFila === 'fila'
+                      ? 'Ninguém aguardando agora. Cadastre na recepção ou inicie uma nova consulta.'
+                      : filtroFila === 'finalizados'
+                        ? 'Nenhuma consulta finalizada hoje ainda.'
+                        : 'Nenhum paciente cadastrado ainda.'}
                 </p>
                 <button
                   onClick={handleAbrirNovoPaciente}
@@ -938,14 +1048,15 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
               pacientesFiltrados.map(pac => {
                 const isSelected = pac.id === pacienteSelecionadoId;
                 const idade = calcularIdade(pac.dataNascimento);
+                const estadoFila = estadoFilaPaciente(pac, agoraFila);
+                const posicao = posicaoNaFila.get(pac.id);
+                const espera = estadoFila === 'aguardando' ? rotuloEspera(pac, agoraFila) : null;
+                const ehPacienteEmConsulta = pacienteAtivoId === pac.id;
 
                 return (
                   <div
                     key={pac.id}
-                    onClick={() => {
-                      setPacienteSelecionadoId(pac.id);
-                      onDefinirPacienteAtivo?.(pac);
-                    }}
+                    onClick={() => setPacienteSelecionadoId(pac.id)}
                     className={`group relative p-3 rounded-2xl border text-left cursor-pointer transition-all flex items-start gap-3 select-none ${
                       isSelected
                         ? 'bg-rose-50/70 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800/80 shadow-xs'
@@ -975,6 +1086,26 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                         )}
                       </div>
 
+                      <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          estadoFila === 'em_atendimento'
+                            ? 'bg-emerald-600 text-white'
+                            : estadoFila === 'aguardando'
+                              ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800'
+                              : estadoFila === 'finalizado'
+                                ? 'bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800'
+                                : 'bg-stone-100 dark:bg-slate-800 text-stone-500 dark:text-slate-400'
+                        }`}>
+                          {estadoFila === 'aguardando' && <Hourglass className="w-3 h-3" />}
+                          {estadoFila === 'em_atendimento' && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
+                          {estadoFila === 'finalizado' && <CheckCircle2 className="w-3 h-3" />}
+                          {estadoFila === 'aguardando' && posicao ? `${posicao}º na fila` : ROTULO_ESTADO_FILA[estadoFila]}
+                        </span>
+                        {espera && (
+                          <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">{espera}</span>
+                        )}
+                      </div>
+
                       {pac.queixaPrincipal ? (
                         <p className="text-[11px] text-stone-500 dark:text-slate-400 truncate mt-0.5">
                           {pac.queixaPrincipal}
@@ -991,14 +1122,32 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                           </p>
                         ) : <span className="text-[10px] text-stone-300 dark:text-slate-600 italic">Sem fone</span>}
 
-                        {/* Botões de Ação Rápida: Histórico, Editar e Excluir */}
-                        <div className="flex items-center gap-1 opacity-90 sm:opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                        {/* Ações: iniciar consulta, marcar chegada, histórico, editar, excluir */}
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); iniciarConsultaDoPaciente(pac); }}
+                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
+                            title={ehPacienteEmConsulta ? `Continuar a consulta de ${pac.nome}` : `Iniciar a consulta de hoje de ${pac.nome} (anamnese)`}
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>{ehPacienteEmConsulta ? 'Continuar' : 'Iniciar'}</span>
+                          </button>
+                          {estadoFila !== 'aguardando' && estadoFila !== 'em_atendimento' && (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); handleMarcarChegada(pac); }}
+                              className="p-1 rounded-lg text-amber-600 hover:text-amber-800 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/70 transition-colors"
+                              title={`Marcar chegada de ${pac.nome} (entra na fila de aguardando)`}
+                            >
+                              <LogIn className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               setPacienteSelecionadoId(pac.id);
-                              onDefinirPacienteAtivo?.(pac);
                               setAbaProntuario('historico');
                               setTimeout(() => {
                                 document.getElementById('secao-historico-clinico')?.scrollIntoView({ behavior: 'smooth' });
@@ -1052,7 +1201,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-700 text-white font-bold text-xs uppercase tracking-wider shadow-xs whitespace-nowrap shrink-0">
                       <Check className="w-3.5 h-3.5 stroke-[3]" />
-                      <span>Passo 1: Paciente Ativo</span>
+                      <span>{pacienteAtivoId === pacienteAtivo.id ? 'Em atendimento' : ROTULO_ESTADO_FILA[estadoFilaPaciente(pacienteAtivo, agoraFila)]}</span>
                     </span>
 
                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-100/80 dark:bg-teal-950/90 text-teal-900 dark:text-teal-200 border border-teal-300/80 dark:border-teal-700/80 text-xs font-semibold whitespace-nowrap shrink-0">
@@ -1062,13 +1211,17 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   </div>
 
                   <span className="text-xs text-stone-500 dark:text-slate-400 font-medium whitespace-nowrap">
-                    Em atendimento: <strong className="text-stone-800 dark:text-slate-200">{pacienteAtivo.nome}</strong>
+                    {pacienteAtivoId === pacienteAtivo.id ? 'Em atendimento' : 'Prontuário'}: <strong className="text-stone-800 dark:text-slate-200">{pacienteAtivo.nome}</strong>
                   </span>
                 </div>
 
                 {/* Descrição em largura total para não espremer o texto */}
                 <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed">
-                  Você está atendendo <strong>{pacienteAtivo.nome}</strong>. Prossiga para o preenchimento da anamnese capilar para manter todos os exames e fotos vinculados a este prontuário.
+                  {pacienteAtivoId === pacienteAtivo.id ? (
+                    <>Você está atendendo <strong>{pacienteAtivo.nome}</strong>. Prossiga para a anamnese, o registro tricoscópico e a contagem; ao finalizar, o fluxo destrava para o próximo paciente.</>
+                  ) : (
+                    <>Você está só vendo o prontuário de <strong>{pacienteAtivo.nome}</strong> — isso não trava o fluxo. Para atender, inicie a consulta do dia.</>
+                  )}
                 </p>
 
                 {/* Barra de Ações Rápidas do Fluxo Clínico */}
@@ -1076,7 +1229,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      onDefinirPacienteAtivo?.(pacienteAtivo);
                       setAbaProntuario('historico');
                       setTimeout(() => {
                         document.getElementById('secao-historico-clinico')?.scrollIntoView({ behavior: 'smooth' });
@@ -1096,7 +1248,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      onDefinirPacienteAtivo?.(pacienteAtivo);
                       setAbaProntuario('comparador');
                       setTimeout(() => {
                         document.getElementById('secao-historico-clinico')?.scrollIntoView({ behavior: 'smooth' });
@@ -1113,26 +1264,18 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                     <span>Evolução Lado a Lado</span>
                   </button>
 
-                  {onIniciarAnamnese && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDefinirPacienteAtivo?.(pacienteAtivo);
-                        onIniciarAnamnese(pacienteAtivo);
-                      }}
-                      className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center gap-2 shadow-md transition-all hover:scale-[1.01] whitespace-nowrap"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>Ir para Anamnese (Passo 2) ➜</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => iniciarConsultaDoPaciente(pacienteAtivo)}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-2 shadow-md transition-all hover:scale-[1.01] whitespace-nowrap"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>{pacienteAtivoId === pacienteAtivo.id ? 'Continuar consulta (anamnese) ➜' : 'Iniciar consulta (anamnese) ➜'}</span>
+                  </button>
 
                   <button
                     type="button"
-                    onClick={() => {
-                      onDefinirPacienteAtivo?.(pacienteAtivo);
-                      handleIniciarCaptura();
-                    }}
+                    onClick={() => handleIniciarCaptura()}
                     className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap"
                     title="Pular direto para a Tricoscopia na Bancada (Passo 3)"
                   >
@@ -1638,10 +1781,10 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                     <FileText className="w-4 h-4 text-teal-600" />
                     <div>
                       <h3 className="text-sm font-bold text-stone-900 dark:text-slate-100 uppercase tracking-wider">
-                        Ficha Clínica & Anamnese Integrada
+                        Fichas de Anamnese das Consultas
                       </h3>
                       <p className="text-[11px] text-stone-400">
-                        Prontuário unificado: identificação cadastral, hábitos, antecedentes de saúde, queixas, avaliação clínica e laudo.
+                        Cada consulta aberta gera sua ficha de anamnese com anotações. O cadastro do paciente (recepção) fica separado, só com nome, nascimento e telefone.
                       </p>
                     </div>
                   </div>
@@ -1651,16 +1794,12 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                       {fichasPaciente.length} {fichasPaciente.length === 1 ? 'ficha' : 'fichas'}
                     </span>
                     <button
-                      onClick={() => {
-                        setPacienteParaFichaWizard(pacienteAtivo);
-                        setFichaParaEditar(null);
-                        setModalFichaWizardAberta(true);
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs"
-                      title="Preencher ou atualizar ficha integrada com cadastro e anamnese unificados"
+                      onClick={() => iniciarConsultaDoPaciente(pacienteAtivo)}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs"
+                      title="Abrir a consulta do dia deste paciente e preencher a anamnese"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Nova Ficha Integrada</span>
+                      <Play className="w-3.5 h-3.5" />
+                      <span>Nova consulta</span>
                     </button>
                   </div>
                 </div>
@@ -1674,22 +1813,18 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                     <FileText className="w-8 h-8 text-stone-300 dark:text-slate-700 mx-auto" />
                     <div className="space-y-1">
                       <p className="text-xs font-bold text-stone-700 dark:text-slate-300">
-                        Nenhuma ficha clínica integrada registrada para {pacienteAtivo.nome}
+                        Nenhuma ficha de anamnese registrada para {pacienteAtivo.nome}
                       </p>
                       <p className="text-[11px] text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
-                        Inicie o preenchimento da Ficha Integrada com dados cadastrais, histórico de saúde, queixas e avaliação unificados em um só documento.
+                        O cadastro já está feito. A anamnese é preenchida dentro da consulta do dia, quando a tricologista chamar o paciente.
                       </p>
                     </div>
                     <button
-                      onClick={() => {
-                        setPacienteParaFichaWizard(pacienteAtivo);
-                        setFichaParaEditar(null);
-                        setModalFichaWizardAberta(true);
-                      }}
-                      className="px-4 py-2 rounded-xl bg-teal-700 text-white text-xs font-bold shadow-xs hover:bg-teal-800 transition-colors inline-flex items-center gap-1.5"
+                      onClick={() => iniciarConsultaDoPaciente(pacienteAtivo)}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow-xs hover:bg-emerald-700 transition-colors inline-flex items-center gap-1.5"
                     >
-                      <Sparkles className="w-3.5 h-3.5 text-teal-200" />
-                      <span>Preencher Ficha Completa (Cadastro + Anamnese)</span>
+                      <Play className="w-3.5 h-3.5 text-emerald-200" />
+                      <span>Iniciar consulta e preencher anamnese</span>
                     </button>
                   </div>
                 ) : (
@@ -2610,7 +2745,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-slate-800 pb-3">
               <h3 className="text-base font-bold text-stone-900 dark:text-slate-100 flex items-center gap-2">
                 <UserCheck className="w-5 h-5 text-rose-700" />
-                <span>{pacienteEmEdicao ? 'Editar Prontuário do Paciente' : 'Cadastrar Novo Paciente'}</span>
+                <span>{pacienteEmEdicao ? 'Editar Prontuário do Paciente' : 'Novo paciente · Recepção'}</span>
               </h3>
               <button
                 onClick={() => setModalPacienteAberto(false)}
@@ -2620,30 +2755,14 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
               </button>
             </div>
 
+            {!pacienteEmEdicao && (
+              <p className="text-xs text-stone-500 dark:text-slate-400 leading-relaxed">
+                Só o básico da recepção: nome completo, data de nascimento e telefone.
+                O paciente entra <strong>aguardando na fila</strong> e a tricologista inicia a consulta quando chamar.
+              </p>
+            )}
+
             {/* Banner de atalho para Ficha Clínica Integrada */}
-            <div className="p-3.5 bg-gradient-to-r from-teal-50 to-emerald-50 dark:from-teal-950/40 dark:to-emerald-950/30 border border-teal-200/80 dark:border-teal-800/60 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-              <div className="space-y-0.5">
-                <p className="font-bold text-teal-900 dark:text-teal-200 text-xs flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                  <span>Prefere preencher tudo de uma vez só?</span>
-                </p>
-                <p className="text-[11px] text-teal-700 dark:text-teal-300 leading-snug">
-                  Crie a ficha com cadastro e anamnese integrados em um único processo e gere laudo unificado.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setModalPacienteAberto(false);
-                  setPacienteParaFichaWizard(pacienteEmEdicao || null);
-                  setFichaParaEditar(null);
-                  setModalFichaWizardAberta(true);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs shrink-0 transition-colors shadow-xs"
-              >
-                Ficha Completa ➜
-              </button>
-            </div>
 
             <form onSubmit={handleSalvarPaciente} className="space-y-3.5 text-xs">
               <div>
@@ -2674,6 +2793,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   />
                 </div>
 
+                {pacienteEmEdicao && (
                 <div>
                   <label className="font-semibold text-stone-700 dark:text-slate-300 block mb-1">
                     E-mail do Paciente
@@ -2686,6 +2806,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                     className="w-full bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-700 rounded-xl p-2.5 text-xs text-stone-900 dark:text-slate-100 focus:outline-none focus:border-rose-400"
                   />
                 </div>
+                )}
               </div>
 
               <div>
@@ -2700,6 +2821,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                 />
               </div>
 
+              {pacienteEmEdicao && (
               <div>
                 <label className="font-semibold text-stone-700 dark:text-slate-300 block mb-1">
                   Sexo / Gênero
@@ -2721,7 +2843,9 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   ))}
                 </div>
               </div>
+              )}
 
+              {pacienteEmEdicao && (
               <div>
                 <label className="font-semibold text-stone-700 dark:text-slate-300 block mb-1">
                   Queixa Principal / Motivo da Consulta
@@ -2734,7 +2858,9 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   className="w-full bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-700 rounded-xl p-2.5 text-xs text-stone-900 dark:text-slate-100 focus:outline-none focus:border-rose-400 resize-none"
                 />
               </div>
+              )}
 
+              {pacienteEmEdicao && (
               <div>
                 <label className="font-semibold text-stone-700 dark:text-slate-300 block mb-1">
                   Histórico Clínico, Familiar e Tratamentos Prévios
@@ -2747,6 +2873,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                   className="w-full bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-700 rounded-xl p-2.5 text-xs text-stone-900 dark:text-slate-100 focus:outline-none focus:border-rose-400 resize-none"
                 />
               </div>
+              )}
 
               <div className="flex items-center justify-between gap-2 pt-3 border-t border-stone-100 dark:border-slate-800 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -2794,7 +2921,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                     type="submit"
                     className="px-5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold shadow-xs transition-colors"
                   >
-                    {pacienteEmEdicao ? 'Salvar Alterações' : 'Cadastrar Paciente'}
+                    {pacienteEmEdicao ? 'Salvar Alterações' : 'Cadastrar e deixar aguardando'}
                   </button>
                 </div>
               </div>
@@ -3134,6 +3261,107 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
       )}
 
       {/* MODAL DE TRANSIÇÃO DO FLUXO: APÓS CRIAR NOVO PACIENTE */}
+
+      {/* MODAL: SELETOR DE NOVA CONSULTA (busca por nome em todos os pacientes) */}
+      {modalSeletorNovaConsulta && (
+        <div className="fixed inset-0 z-50 flex justify-center items-start overflow-y-auto p-3 sm:p-6 bg-black/75 animate-fadeIn">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-2xl border border-emerald-500/40 space-y-4 my-6 sm:my-10">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Play className="w-5 h-5 text-emerald-600" />
+                  Nova consulta
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Quem é o próximo? A fila de aguardando vem primeiro, na ordem de chegada.
+                  Digite o nome para encontrar qualquer paciente cadastrado.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalSeletorNovaConsulta(false)}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-slate-200 shrink-0"
+                title="Fechar seletor"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                autoFocus
+                placeholder="Digitar nome do paciente..."
+                value={buscaSeletor}
+                onChange={(e) => setBuscaSeletor(e.target.value)}
+                className="w-full bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm text-stone-900 dark:text-slate-100 placeholder-stone-400 focus:outline-none focus:border-emerald-500 transition-colors"
+              />
+            </div>
+
+            <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
+              {pacientesSeletor.length === 0 ? (
+                <div className="text-center py-8 space-y-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {buscaSeletor.trim()
+                      ? `Nenhum paciente encontrado para "${buscaSeletor.trim()}".`
+                      : 'Nenhum paciente cadastrado ainda.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => { setModalSeletorNovaConsulta(false); handleAbrirNovoPaciente(); }}
+                    className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold"
+                  >
+                    Cadastrar novo paciente
+                  </button>
+                </div>
+              ) : (
+                pacientesSeletor.map(pac => {
+                  const estado = estadoFilaPaciente(pac, agoraFila);
+                  const posicao = posicaoNaFila.get(pac.id);
+                  const espera = estado === 'aguardando' ? rotuloEspera(pac, agoraFila) : null;
+                  return (
+                    <button
+                      key={pac.id}
+                      type="button"
+                      onClick={() => iniciarConsultaDoPaciente(pac)}
+                      className="w-full text-left p-3 rounded-2xl border border-stone-200/80 dark:border-slate-800 bg-stone-50/60 dark:bg-slate-950/60 hover:border-emerald-400 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30 transition-colors flex items-center gap-3"
+                    >
+                      <span className="w-10 h-10 rounded-xl bg-teal-700 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                        {pac.nome.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase()}
+                      </span>
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-sm font-bold text-stone-900 dark:text-slate-100 truncate">{pac.nome}</span>
+                        <span className="block text-[11px] text-stone-500 dark:text-slate-400 truncate">
+                          {pac.telefone || 'Sem telefone'}
+                          {espera ? ` · aguardando ${espera}` : ''}
+                        </span>
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                        estado === 'em_atendimento'
+                          ? 'bg-emerald-600 text-white'
+                          : estado === 'aguardando'
+                            ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800'
+                            : estado === 'finalizado'
+                              ? 'bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800'
+                              : 'bg-stone-100 dark:bg-slate-800 text-stone-500 dark:text-slate-400'
+                      }`}>
+                        {estado === 'aguardando' && posicao ? `${posicao}º na fila` : ROTULO_ESTADO_FILA[estado]}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center">
+              Paciente que volta não é recadastrado: a nova consulta abre anamnese, tricoscopia e anotações novas, sem apagar o histórico.
+            </p>
+          </div>
+        </div>
+      )}
+
       {modalProximoPassoFluxo.aberto && modalProximoPassoFluxo.paciente && (
         <div className="fixed inset-0 z-50 flex justify-center items-start overflow-y-auto p-3 sm:p-6 bg-black/75 animate-fadeIn">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-7 shadow-2xl border border-teal-500/40 space-y-5 text-center my-6 sm:my-10">
@@ -3142,14 +3370,15 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
             </div>
 
             <div className="space-y-2">
-              <span className="px-3 py-1 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 text-[11px] font-bold uppercase tracking-wider">
-                Passo 1 Concluído ✓
+              <span className="px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-bold uppercase tracking-wider">
+                Aguardando na fila
               </span>
               <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                Paciente Cadastrado com Sucesso!
+                Paciente cadastrado!
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                <strong>{modalProximoPassoFluxo.paciente.nome}</strong> foi criado no prontuário. Para um atendimento completo e sem fichas duplicadas, continue para a <strong>Ficha Clínica & Anamnese Integrada</strong>.
+                <strong>{modalProximoPassoFluxo.paciente.nome}</strong> entrou na fila de aguardando.
+                A tricologista inicia a consulta quando chamar — ou comece agora, se já for a vez dele(a).
               </p>
             </div>
 
@@ -3159,16 +3388,12 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                 onClick={() => {
                   const pac = modalProximoPassoFluxo.paciente!;
                   setModalProximoPassoFluxo({ aberto: false, paciente: null });
-                  setPacienteSelecionadoId(pac.id);
-                  onDefinirPacienteAtivo?.(pac);
-                  setPacienteParaFichaWizard(pac);
-                  setFichaParaEditar(null);
-                  setModalFichaWizardAberta(true);
+                  iniciarConsultaDoPaciente(pac);
                 }}
-                className="w-full py-3 px-4 rounded-2xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-lg transition-all hover:scale-[1.01]"
+                className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-lg transition-all hover:scale-[1.01]"
               >
-                <Sparkles className="w-4 h-4 text-teal-200" />
-                <span>Preencher Ficha Clínica & Anamnese Integrada ➜</span>
+                <Play className="w-4 h-4 text-emerald-200" />
+                <span>Iniciar consulta agora (anamnese) ➜</span>
               </button>
 
               <button
@@ -3176,7 +3401,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
                 onClick={() => {
                   const pac = modalProximoPassoFluxo.paciente!;
                   setModalProximoPassoFluxo({ aberto: false, paciente: null });
-                  onDefinirPacienteAtivo?.(pac);
                   onIniciarCapturaPaciente(pac);
                 }}
                 className="w-full py-2.5 px-4 rounded-2xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 border border-slate-200 dark:border-slate-700 transition-colors"
@@ -3188,9 +3412,9 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setModalProximoPassoFluxo({ aberto: false, paciente: null })}
-                className="w-full py-2 text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                className="w-full py-2.5 px-4 rounded-2xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200 text-xs font-bold transition-colors"
               >
-                Permanecer no Prontuário deste Paciente
+                Deixar aguardando na fila
               </button>
             </div>
           </div>
@@ -3666,6 +3890,7 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
       {modalFichaWizardAberta && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/80 backdrop-blur-xs animate-fadeIn">
           <FichaAvaliacaoCapilarWizard
+            key={`ficha-${(pacienteParaFichaWizard || pacienteAtivo)?.id || 'sem-paciente'}-${fichaParaEditar?.id || 'nova'}`}
             paciente={pacienteParaFichaWizard || (pacienteAtivo ? pacienteAtivo : null)}
             profissional={usuarioAtual}
             fichaExistente={fichaParaEditar}
@@ -3701,7 +3926,6 @@ export const PacientesView: React.FC<PacientesViewProps> = ({
               setFichaParaEditar(null);
               setPacienteParaFichaWizard(null);
               setPacienteSelecionadoId(pac.id);
-              onDefinirPacienteAtivo?.(pac);
               setAbaProntuario('historico');
             }}
           />

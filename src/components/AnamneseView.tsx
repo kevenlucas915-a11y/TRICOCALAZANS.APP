@@ -60,7 +60,7 @@ import {
   salvarSessaoNaRespostaAnamnese
 } from '../services/anamneseService';
 import { Paciente } from '../types/paciente';
-import { listPacientes, savePaciente } from '../services/pacientes';
+import { listPacientes, listarPacientesCache, savePaciente } from '../services/pacientes';
 import { FichaAvaliacaoCapilarWizard } from './FichaAvaliacaoCapilarWizard';
 import { MODELO_FICHA_AVALIACAO_CAPILAR_ID } from '../data/anamneseTemplates';
 import { baixarPdfFicha, compartilharPdfFicha } from '../services/fichaPdfGenerator';
@@ -81,7 +81,7 @@ import {
 interface AnamneseViewProps {
   pacientePreSelecionado?: Paciente | null;
   onVoltarParaPainel?: () => void;
-  onSelecionarPaciente?: (paciente: Paciente) => void;
+  onSelecionarPaciente?: (paciente: Paciente | null) => void;
   onNavegarParaPlanos?: () => void;
   onAvancarParaTricoscopia?: (paciente: Paciente) => void;
   onEncaminharParaRelatorioPaciente?: (paciente: Paciente) => void;
@@ -100,7 +100,10 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
   const { usuarioAtual, atualizarPerfil } = useAuth();
 
   // Estados principais de navegação
-  const [abaAtiva, setAbaAtiva] = useState<AbaAtiva>(pacientePreSelecionado ? 'preencher' : 'modelos');
+  // Abre direto no preenchimento: sem consulta aberta, o seletor de
+  // paciente aparece VAZIO ("Selecione o paciente"), sem nenhum nome
+  // pré-preenchido que pareça ficha já preenchida de outra pessoa.
+  const [abaAtiva, setAbaAtiva] = useState<AbaAtiva>('preencher');
   const [modelos, setModelos] = useState<ModeloAnamnese[]>([]);
   const [respostas, setRespostas] = useState<RespostaAnamnese[]>([]);
   const [pacientes, setPacientes] = useState<Paciente[]>([]);
@@ -232,6 +235,12 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
   // Carregar dados iniciais
   const carregarDados = async () => {
     setCarregando(true);
+    // Seletor populado na hora com os pacientes do aparelho, sem esperar
+    // a nuvem (o nome só aparece depois que a pessoa escolhe).
+    if (usuarioAtual) {
+      const cache = listarPacientesCache(usuarioAtual.uid);
+      if (cache.length > 0) setPacientes(cache);
+    }
     try {
       const [listaModelos, listaRespostas, listaPac] = await Promise.all([
         listModelosAnamnese(usuarioAtual?.uid),
@@ -257,12 +266,21 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
   }, [usuarioAtual]);
 
   useEffect(() => {
+    // Troca de paciente: limpa respostas/anotações em memória para
+    // nenhum dado do paciente anterior aparecer no próximo.
+    setRespostasPreenchimento({});
+    setAnotacaoEspecialista('');
+    setRespostaVisualizacao(null);
+    setFichaParaEditar(null);
     if (pacientePreSelecionado) {
       setPacienteSelecionado(pacientePreSelecionado);
-      setFichaParaEditar(null);
       setFichaWizardAberta(true);
+    } else {
+      // Sem consulta aberta: estado neutro, seletor vazio, sem nome.
+      setPacienteSelecionado(null);
+      setFichaWizardAberta(false);
     }
-  }, [pacientePreSelecionado]);
+  }, [pacientePreSelecionado?.id]);
 
   // ==========================================================================
   // FUNÇÕES DO CONSTRUTOR DE FORMULÁRIOS (ESTILO GOOGLE FORMS)
@@ -715,6 +733,7 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
   if (fichaWizardAberta) {
     return (
       <FichaAvaliacaoCapilarWizard
+        key={`ficha-${pacienteSelecionado?.id || 'sem-paciente'}-${fichaParaEditar?.id || 'nova'}`}
         paciente={pacienteSelecionado}
         profissional={usuarioAtual}
         fichaExistente={fichaParaEditar}
@@ -1360,13 +1379,9 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                 </div>
               </div>
 
-              <button
-                onClick={() => setModalNovoPaciente(true)}
-                className="glass-button px-3 py-1.5 text-xs font-semibold text-teal-700 dark:text-teal-400 flex items-center gap-1.5"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>+ Novo Paciente</span>
-              </button>
+              <span className="text-[11px] text-slate-400 font-medium">
+                Paciente novo se cadastra na recepção, na aba Pacientes.
+              </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1379,12 +1394,16 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                   value={pacienteSelecionado?.id || ''}
                   onChange={(e) => {
                     const pac = pacientes.find(p => p.id === e.target.value) || null;
+                    setRespostasPreenchimento({});
+                    setAnotacaoEspecialista('');
                     setPacienteSelecionado(pac);
-                    if (pac && onSelecionarPaciente) onSelecionarPaciente(pac);
+                    // Avisa também ao limpar: sem seleção, nenhum nome
+                    // fica na barra do fluxo nem nas telas irmãs.
+                    if (onSelecionarPaciente) onSelecionarPaciente(pac);
                   }}
                   className="w-full glass-input px-3 py-2 text-xs text-slate-900 dark:text-white font-medium"
                 >
-                  <option value="">Selecione um paciente...</option>
+                  <option value="">Selecione o paciente</option>
                   {pacientes.map(pac => (
                     <option key={pac.id} value={pac.id}>
                       {pac.nome} {pac.telefone ? `(${pac.telefone})` : ''}
@@ -1407,6 +1426,7 @@ export const AnamneseView: React.FC<AnamneseViewProps> = ({
                   }}
                   className="w-full glass-input px-3 py-2 text-xs text-slate-900 dark:text-white font-medium"
                 >
+                  <option value="">Selecione o modelo</option>
                   {modelos.map(mod => (
                     <option key={mod.id} value={mod.id}>
                       {mod.titulo} ({mod.categoria})

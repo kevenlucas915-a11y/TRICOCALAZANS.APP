@@ -152,9 +152,31 @@ export const FichaAvaliacaoCapilarWizard: React.FC<FichaAvaliacaoCapilarWizardPr
     }
   }, [paciente?.id, fichaExistente]);
 
-  // Salvar rascunho no localStorage automaticamente a cada alteração
+  // Troca de paciente com o wizard montado: reseta a ficha inteira.
+  // Sem isso, o estado inicial (useState) mantinha os dados do paciente
+  // anterior e o autosave gravava tudo no rascunho do paciente novo.
+  const pacienteIdAnteriorRef = useRef<string | null | undefined>(paciente?.id);
+  useEffect(() => {
+    if (pacienteIdAnteriorRef.current !== paciente?.id) {
+      pacienteIdAnteriorRef.current = paciente?.id;
+      setFicha(estadoInicial);
+      setPacienteVinculado(paciente);
+      setEtapaAtual(1);
+      setRespostaId(fichaExistente?.id);
+      setStatusFicha(fichaExistente?.status || 'rascunho');
+      setUltimoRascunhoHora(null);
+      setErroValidacao(null);
+    }
+  }, [paciente?.id]);
+
+  // Salvar rascunho no localStorage automaticamente a cada alteração.
+  // Só grava se a ficha pertence a este paciente (nome confere), para
+  // nunca contaminar o rascunho de outro paciente numa troca.
   useEffect(() => {
     if (typeof window !== 'undefined' && paciente?.id) {
+      if (ficha.nomeCliente && paciente.nome && ficha.nomeCliente.trim() !== paciente.nome.trim()) {
+        return;
+      }
       try {
         window.localStorage.setItem(`trico_rascunho_ficha_${paciente.id}`, JSON.stringify(ficha));
       } catch { }
