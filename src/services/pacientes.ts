@@ -1,6 +1,6 @@
 import { doc, getDoc, setDoc, deleteDoc, getDocs, collection, query, where } from 'firebase/firestore';
 import { db, auth } from '../firebase';
-import { Paciente, ConsultaRegistro, FotoGlobalPaciente } from '../types/paciente';
+import { Paciente, ConsultaRegistro, FotoGlobalPaciente, StatusAtendimentoPaciente } from '../types/paciente';
 import { listSessions, getSession } from './annotations';
 
 function getStorageKey(userId?: string): string {
@@ -67,6 +67,14 @@ export async function listPacientes(userId?: string): Promise<Paciente[]> {
     list = list.filter(p => p.userId === currentUid);
   }
 
+  return list.sort((a, b) => a.nome.localeCompare(b.nome));
+}
+
+/** Pacientes já no aparelho (sem esperar a nuvem) — a fila aparece na hora. */
+export function listarPacientesCache(userId?: string): Paciente[] {
+  const currentUid = userId || auth.currentUser?.uid;
+  let list = Object.values(getStoredPacientesLocal(currentUid));
+  if (currentUid) list = list.filter(p => p.userId === currentUid);
   return list.sort((a, b) => a.nome.localeCompare(b.nome));
 }
 
@@ -140,7 +148,18 @@ export async function savePaciente(
     });
 
     const docRef = doc(db, 'pacientes', id);
-    await setDoc(docRef, dadosLimposParaFirestore, { merge: true });
+    try {
+      await setDoc(docRef, dadosLimposParaFirestore, { merge: true });
+    } catch (err) {
+      const camposForaDaRegraPublicada = [
+        'endereco', 'cidade', 'bairro', 'cep', 'profissao',
+        'statusAtendimento', 'chegouEm', 'atendimentoIniciadoEm', 'ultimaConsultaFinalizadaEm'
+      ];
+      const reduzido = { ...dadosLimposParaFirestore };
+      camposForaDaRegraPublicada.forEach((campo) => delete reduzido[campo]);
+      await setDoc(docRef, reduzido, { merge: true });
+      console.warn('Paciente salvo sem campos da fila/endereço: regra do Firestore ainda não publicada.', err);
+    }
   } catch (err) {
     console.warn('Erro ao salvar paciente no Firestore (mantendo local):', err);
   }
@@ -588,4 +607,34 @@ export async function alternarLiberacaoFotoGlobal(
   } catch (err) {
     console.warn('Erro ao atualizar liberação da foto global no Firestore:', err);
   }
+}
+
+
+/**
+ * Transições da fila do dia (Paciente x Consulta).
+ * - marcarChegada: recepção registra que o paciente chegou -> aguardando.
+ * - iniciarAtendimento: tricologista chama o paciente -> em_atendimento.
+ * - voltarParaFila: saiu da consulta sem finalizar -> aguardando de novo
+ *   (mantém o horário de chegada original; o rascunho fica salvo).
+ * - finalizarAtendimento: consulta do dia encerrada -> finalizado.
+ */
+export async function atualizarStatusAtendimento(
+  paciente: Paciente,
+  status: StatusAtendimentoPaciente
+): Promise<Paciente> {
+  const agora = new Date().toISOString();
+  const patch: Partial<Paciente> = { statusAtendimento: status };
+  if (status === 'aguardando' && !paciente.chegouEm) patch.chegouEm = agora;
+  if (status === 'em_atendimento') patch.atendimentoIniciadoEm = agora;
+  if (status === 'finalizado') patch.ultimaConsultaFinalizadaEm = agora;
+  return savePaciente({ ...paciente, ...patch });
+}
+
+export async function marcarChegadaPaciente(paciente: Paciente): Promise<Paciente> {
+  // Chegada nova (retorno em outro dia) reinicia o horário da fila.
+  return savePaciente({
+    ...paciente,
+    statusAtendimento: 'aguardando',
+    chegouEm: new Date().toISOString()
+  });
 }
