@@ -68,6 +68,7 @@ export interface ConsultaRegistro {
   ostiosVazios?: number;
   focosInflamacao?: number;
   achadosCount?: number;
+  fieldAreaCm2?: number; // área do campo da captura (cm²), p/ densidade comparável
   achadosResumo?: string;
   achadosLiberados?: string; // JSON com lista de achados liberados (nome e foto)
   liberadoPaciente?: boolean; // Controle se o paciente pode visualizar esta evolução no portal (padrão false)
