@@ -458,6 +458,7 @@ export async function saveSession(
           ostiosVazios: ostiosVazios > 0 ? ostiosVazios : 0,
           focosInflamacao: focosInflamacao > 0 ? focosInflamacao : 0,
           achadosCount: achadosCount > 0 ? achadosCount : 0,
+          ...(session.field_area_cm2 ? { fieldAreaCm2: session.field_area_cm2 } : {}),
           liberadoPaciente: session.liberadoPaciente ?? false,
           createdAt: session.created_at
         });
