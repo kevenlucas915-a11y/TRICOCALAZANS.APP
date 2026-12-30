@@ -15,13 +15,19 @@ interface TricoscopioLiveModalProps {
   isOpen: boolean;
   onClose: () => void;
   onCapturarImagem: (dataUrl: string) => void;
+  fotoGuiaUrl?: string | null;
+  rotuloGuia?: string;
 }
 
 export const TricoscopioLiveModal: React.FC<TricoscopioLiveModalProps> = ({
   isOpen,
   onClose,
-  onCapturarImagem
+  onCapturarImagem,
+  fotoGuiaUrl,
+  rotuloGuia
 }) => {
+  const [guiaVisivel, setGuiaVisivel] = useState<boolean>(true);
+  const [guiaOpacidade, setGuiaOpacidade] = useState<number>(45);
   // Estados da Câmera USB / MediaDevices
   const [dispositivos, setDispositivos] = useState<MediaDeviceInfo[]>([]);
   const [deviceIdSelecionado, setDeviceIdSelecionado] = useState<string>('');
@@ -362,6 +368,25 @@ export const TricoscopioLiveModal: React.FC<TricoscopioLiveModalProps> = ({
                     <div className="absolute inset-y-0 left-1/2 -translate-x-px w-[1px] bg-rose-500" />
                     <div className="absolute inset-0 m-auto w-36 h-36 rounded-full border border-rose-500 border-dashed" />
                     <div className="absolute inset-0 m-auto w-56 h-56 rounded-full border border-rose-500/50" />
+                  </div>
+                )}
+
+{fotoGuiaUrl && guiaVisivel && (
+                  <img src={fotoGuiaUrl} alt="Foto da sessão anterior (guia de enquadramento)"
+                    className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+                    style={{ opacity: guiaOpacidade / 100 }} />
+                )}
+                {fotoGuiaUrl && (
+                  <div className="absolute top-3 left-3 flex items-center gap-2 bg-black/75 backdrop-blur-xs px-2.5 py-1.5 rounded-lg border border-teal-700 text-[11px] font-semibold text-teal-200">
+                    <button onClick={() => setGuiaVisivel(!guiaVisivel)} className="underline">
+                      {guiaVisivel ? 'Ocultar guia' : 'Mostrar guia'}
+                    </button>
+                    <span>{rotuloGuia || 'Sessão anterior'}</span>
+                    {guiaVisivel && (
+                      <input type="range" min={0} max={85} value={guiaOpacidade}
+                        onChange={(e) => setGuiaOpacidade(Number(e.target.value))}
+                        className="w-24 accent-teal-500" aria-label="Transparência da foto guia" />
+                    )}
                   </div>
                 )}
 

@@ -133,7 +133,13 @@ export const MinhaCapturaView: React.FC<MinhaCapturaViewProps> = ({
   const [pacientesCadastrados, setPacientesCadastrados] = useState<{ id: string; nome: string }[]>([]);
   const [sessionDate, setSessionDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [areaCouro, setAreaCouro] = useState<string>(REGIOES_COURO_CABELUDO[0]);
-  const [fieldAreaCm2, setFieldAreaCm2] = useState<number | undefined>(undefined);
+  const [fieldAreaCm2, setFieldAreaCm2State] = useState<number | undefined>(() => {
+    try { const v = parseFloat(localStorage.getItem('trico-field-area-cm2') || ''); return isNaN(v) ? undefined : v; } catch { return undefined; }
+  });
+  const setFieldAreaCm2 = (v: number | undefined) => {
+    setFieldAreaCm2State(v);
+    try { if (v) localStorage.setItem('trico-field-area-cm2', String(v)); } catch {}
+  };
   const [notes, setNotes] = useState<string>('');
   const [casoReferenciaId, setCasoReferenciaId] = useState<string>(CASOS_ATLAS[0].id);
   const [exibirReferenciaAtlas, setExibirReferenciaAtlas] = useState<boolean>(false);
@@ -3702,11 +3708,20 @@ export const MinhaCapturaView: React.FC<MinhaCapturaViewProps> = ({
       <TourBancadaModal isOpen={tourAberto} onClose={handleFecharTour} />
 
       {/* Modal de Câmera ao Vivo do Tricoscópio (Via Cabo USB / OTG) */}
-      <TricoscopioLiveModal
-        isOpen={modalCameraAoVivo}
-        onClose={() => setModalCameraAoVivo(false)}
-        onCapturarImagem={handleCapturaAoVivo}
-      />
+{(() => {
+        const anterior = [...sessoesDoPaciente]
+          .filter(s => s.area === areaCouro && s.image_url && s.id !== sessionId)
+          .sort((a, b) => (b.session_date || '').localeCompare(a.session_date || ''))[0];
+        return (
+          <TricoscopioLiveModal
+            isOpen={modalCameraAoVivo}
+            onClose={() => setModalCameraAoVivo(false)}
+            onCapturarImagem={handleCapturaAoVivo}
+            fotoGuiaUrl={anterior?.image_url || null}
+            rotuloGuia={anterior ? `Guia: ${anterior.area} • ${anterior.session_date}` : undefined}
+          />
+        );
+      })()}
 
       {/* MODAL: RETORNAR CASO A CAPTURA FEITA NÃO SEJA VÁLIDA NA BANCADA */}
       {modalRetornarCapturaInvalida && (
