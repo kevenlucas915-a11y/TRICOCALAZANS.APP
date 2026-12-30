@@ -61,7 +61,7 @@ export const GuiaPagina: React.FC<{ telaAtiva: string }> = ({ telaAtiva }) => {
       <button
         onClick={() => setAberto(true)}
         aria-label={`Guia de uso: ${guia.titulo}`}
-        className="fixed bottom-5 right-5 z-40 flex items-center gap-1.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold pl-3 pr-4 py-3 rounded-full shadow-lg shadow-teal-700/30 active:scale-95 transition-all"
+        className="fixed bottom-16 right-5 z-[60] flex items-center gap-1.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold pl-3 pr-4 py-3 rounded-full shadow-lg shadow-teal-700/30 active:scale-95 transition-all"
       >
         <HelpCircle className="w-5 h-5" />
         Guia
