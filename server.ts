@@ -275,7 +275,7 @@ app.get('/api/kiwify/webhook', (_req: Request, res: Response) => {
     planosConfigurados: {
       degustacao: 'https://pay.kiwify.com.br/ltmVSfe (R$ 5,00 / 7 dias)',
       mensal: 'https://pay.kiwify.com.br/UzqmVk6 (R$ 69,90 / mês)',
-      anual: 'https://pay.kiwify.com.br/Srqbf4k (12x R$ 49,90 / ano)'
+      anual: 'https://pay.kiwify.com.br/hXCpAZt (12x R$ 49,90 / ano)'
     }
   });
 });
@@ -396,6 +396,7 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
       ciclo = 'mensal';
       diasValidade = 7;
     } else if (
+      payloadStr.includes('hxcpazt') ||
       payloadStr.includes('srqbf4k') ||
       payloadStr.includes('xjvh2ab') ||
       payloadStr.includes('anual') ||
