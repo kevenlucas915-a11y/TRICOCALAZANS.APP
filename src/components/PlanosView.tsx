@@ -472,7 +472,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({ onAbrirIndiqueGanhe }) =
                 <span className="text-xs text-slate-400 font-medium">/mês</span>
               </div>
               <p className="text-[11px] text-teal-800 dark:text-teal-300 font-semibold mt-1">
-                12x de R$ {formatarPreco(cfgAnual.preco / 12)} no cartão ou à vista no PIX (total de R$ {formatarPreco(cfgAnual.preco)} no ano).
+                12x de R$ {formatarPreco(cfgAnual.preco / 12)} no cartão ou R$ 482,50 à vista no PIX.
               </p>
             </div>
 
