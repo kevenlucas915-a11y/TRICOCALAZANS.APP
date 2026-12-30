@@ -155,12 +155,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const buscarAssinaturaPendente = async (email?: string | null) => {
     if (!email) return { pendente: null as any, pendenteRef: null as ReturnType<typeof doc> | null };
     const pendenteRef = doc(db, 'assinaturas_pendentes', email.toLowerCase().trim());
-    try {
-      const snap = await getDoc(pendenteRef);
-      return { pendente: snap.exists() ? snap.data() : null, pendenteRef };
-    } catch {
-      return { pendente: null as any, pendenteRef };
+    for (let tentativa = 0; tentativa < 3; tentativa++) {
+      try {
+        const snap = await getDoc(pendenteRef);
+        return { pendente: snap.exists() ? snap.data() : null, pendenteRef };
+      } catch (err) {
+        // Nunca engolir o erro em silêncio: compra paga precisa resgatar.
+        console.error('Erro ao buscar assinatura pendente (tentativa ' + (tentativa + 1) + '):', err);
+        if (tentativa < 2) await new Promise(r => setTimeout(r, 1200));
+      }
     }
+    return { pendente: null as any, pendenteRef };
   };
 
   // Aplica a pendente sobre um perfil existente e só apaga a pendente
