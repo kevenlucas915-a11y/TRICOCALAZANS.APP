@@ -132,7 +132,7 @@ const CONFIG_PADRAO: ConfigIndicacoes = {
   cupomPadrao: 'TRICO10',
   diasBonusPadrao: 30,
   linkDescontoMensal: 'https://pay.kiwify.com.br/JafJtAb',
-  linkDescontoAnual: 'https://pay.kiwify.com.br/xJvh2ab',
+  linkDescontoAnual: 'https://pay.kiwify.com.br/hXCpAZt',
   influenciadores: [],
   atualizadoEm: new Date().toISOString()
 };
@@ -263,7 +263,7 @@ export function obterRegraParaUsuarioServer(email?: string | null): RegraIndicad
   const limpo = (email || '').toLowerCase().trim();
 
   const linkMensalPadrao = config.linkDescontoMensal || 'https://pay.kiwify.com.br/JafJtAb';
-  const linkAnualPadrao = config.linkDescontoAnual || 'https://pay.kiwify.com.br/xJvh2ab';
+  const linkAnualPadrao = config.linkDescontoAnual || 'https://pay.kiwify.com.br/hXCpAZt';
 
   if (limpo && Array.isArray(config.influenciadores)) {
     const influenciador = config.influenciadores.find(
