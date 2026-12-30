@@ -34,6 +34,8 @@ export interface Session {
   pacienteUid?: string;
   paciente_id?: string;
   liberadoPaciente?: boolean; // Liberação para visualização no Portal do Paciente (padrão false)
+  sincronizadoNuvem?: boolean; // true somente quando o Firestore confirmou a gravação
+  erroSincronizacao?: string; // motivo da falha de gravação na nuvem, quando houver
 }
 
 export interface SessionWithAnnotations {
@@ -385,6 +387,7 @@ export async function saveSession(
 
   // 3. Sincronizar com Firestore no banco de dados (persistência imediata e segura)
   let gravouFirestore = false;
+  let erroSincronizacao: string | undefined;
   try {
     const docData: Record<string, any> = {
       id,
@@ -463,10 +466,12 @@ export async function saveSession(
       }
     }
   } catch (err: any) {
+    erroSincronizacao = err?.code || err?.message || 'erro_desconhecido';
     console.error('Erro ao gravar captura no Firestore:', err?.code, err?.message, err);
   }
 
-  (payload.session as any).sincronizadoNuvem = gravouFirestore;
+  payload.session.sincronizadoNuvem = gravouFirestore;
+  payload.session.erroSincronizacao = erroSincronizacao;
 
   // Notificar ouvintes no app imediatamente
   if (typeof window !== 'undefined') {
