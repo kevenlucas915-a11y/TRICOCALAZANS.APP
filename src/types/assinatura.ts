@@ -153,7 +153,7 @@ export const PLANOS_DISPONIVEIS: PlanoConfig[] = [
       { texto: 'Seus pacientes acompanham evolução fotográfica e orientações pelo celular', incluso: true, destaque: true },
       { texto: 'Atlas Clínico Tricoscópico Completo + Bancada HD sem limites', incluso: true },
       { texto: 'Prontuários, laudos e anamneses 100% ilimitados', incluso: true },
-      { texto: '12x de R$ 49,90 no cartão ou R$ 482,50 à vista no PIX', incluso: true, destaque: true },
+      { texto: '12x de R$ 49,90 no cartão ou R$ 482,00 à vista no PIX', incluso: true, destaque: true },
       { texto: 'Economia garantida de R$ 240,00 por ano', incluso: true },
       { texto: 'Suporte clínico prioritário VIP', incluso: true, destaque: true }
     ]
