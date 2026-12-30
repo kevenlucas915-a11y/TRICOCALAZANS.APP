@@ -53,6 +53,7 @@ export interface ItemFotoComparacao {
   totalUF?: number;
   ostiosVazios?: number;
   focosInflamacao?: number;
+  fieldAreaCm2?: number;
   observacoes?: string;
 }
 
@@ -112,6 +113,7 @@ export const ComparadorPacienteView: React.FC<ComparadorPacienteViewProps> = ({
           totalUF: c.totalUF,
           ostiosVazios: c.ostiosVazios,
           focosInflamacao: c.focosInflamacao,
+          fieldAreaCm2: c.fieldAreaCm2,
           observacoes: c.anotacoes || c.queixaEvolucao
         });
       }
@@ -388,7 +390,17 @@ export const ComparadorPacienteView: React.FC<ComparadorPacienteViewProps> = ({
     const ostiosB = fotoB.ostiosVazios || 0;
     const deltaOstios = ostiosB - ostiosA;
 
+    const densA = fotoA.fieldAreaCm2 && fotoA.fieldAreaCm2 > 0 ? Math.round(fiosA / fotoA.fieldAreaCm2) : null;
+    const densB = fotoB.fieldAreaCm2 && fotoB.fieldAreaCm2 > 0 ? Math.round(fiosB / fotoB.fieldAreaCm2) : null;
+    const naoComparavel =
+      fotoA.areaOuAngulo !== fotoB.areaOuAngulo ||
+      !fotoA.fieldAreaCm2 || !fotoB.fieldAreaCm2 ||
+      fotoA.fieldAreaCm2 !== fotoB.fieldAreaCm2;
+
     return {
+      densA,
+      densB,
+      naoComparavel,
       fiosA,
       fiosB,
       deltaFios,
@@ -650,8 +662,13 @@ export const ComparadorPacienteView: React.FC<ComparadorPacienteViewProps> = ({
       {/* ========================================================================= */}
       {/* PAINEL DE EVOLUÇÃO MÉTRICA (DELTAS DA BANCADA DE TRICOSCOPIA) */}
       {/* ========================================================================= */}
+{deltasMetricos && deltasMetricos.naoComparavel && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200 rounded-2xl px-4 py-3 text-xs font-semibold">
+          ⚠ Sessões não comparáveis: área ou área do campo diferentes (ou não informadas). Os números abaixo são referência, não evolução.
+        </div>
+      )}
       {deltasMetricos && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-gradient-to-r from-stone-50 via-teal-50/20 to-stone-50 dark:from-slate-900 dark:via-teal-950/20 dark:to-slate-900 p-4 rounded-3xl border border-stone-200/90 dark:border-slate-800 shadow-xs animate-fadeIn">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-gradient-to-r from-stone-50 via-teal-50/20 to-stone-50 dark:from-slate-900 dark:via-teal-950/20 dark:to-slate-900 p-4 rounded-3xl border border-stone-200/90 dark:border-slate-800 shadow-xs animate-fadeIn">
           {/* Fios */}
           <div className="p-3 rounded-2xl bg-white dark:bg-slate-800/80 border border-stone-200/80 dark:border-slate-700 space-y-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400 block">
@@ -705,6 +722,23 @@ export const ComparadorPacienteView: React.FC<ComparadorPacienteViewProps> = ({
                 {deltasMetricos.deltaOstios <= 0 ? <TrendingDown className="w-3.5 h-3.5" /> : <TrendingUp className="w-3.5 h-3.5" />}
                 <span>{deltasMetricos.deltaOstios > 0 ? `+${deltasMetricos.deltaOstios}` : deltasMetricos.deltaOstios}</span>
               </span>
+            </div>
+          </div>
+
+{/* Densidade */}
+          <div className="p-3 rounded-2xl bg-white dark:bg-slate-800/80 border border-stone-200/80 dark:border-slate-700 space-y-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400 block">
+              Densidade (fios/cm²)
+            </span>
+            <div className="flex items-baseline justify-between">
+              <span className="text-sm sm:text-base font-extrabold text-stone-900 dark:text-slate-100 font-mono">
+                {deltasMetricos.densA ?? '—'} ➜ {deltasMetricos.densB ?? '—'}
+              </span>
+              {deltasMetricos.densA !== null && deltasMetricos.densB !== null && !deltasMetricos.naoComparavel && (
+                <span className={`text-xs font-bold ${deltasMetricos.densB >= deltasMetricos.densA ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                  {deltasMetricos.densB - deltasMetricos.densA >= 0 ? '+' : ''}{deltasMetricos.densB - deltasMetricos.densA}
+                </span>
+              )}
             </div>
           </div>
 
