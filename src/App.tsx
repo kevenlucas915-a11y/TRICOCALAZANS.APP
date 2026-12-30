@@ -11,6 +11,7 @@ import { MeuPerfilView } from './components/MeuPerfilView';
 import { AnamneseView } from './components/AnamneseView';
 import { CalendarioView } from './components/CalendarioView';
 import { PlanosView } from './components/PlanosView';
+import { GuiaPagina } from './components/GuiaPagina';
 import { LembreteConsultaModal } from './components/LembreteConsultaModal';
 import { LoginView } from './components/LoginView';
 import { LandingView } from './components/LandingView';
@@ -1882,6 +1883,8 @@ export default function App() {
           }}
         />
       )}
+
+      <GuiaPagina telaAtiva={telaAtiva} />
 
       {/* Toast de Prevenção de Fechamento Acidental (Botão Voltar em Dispositivos Móveis) */}
       {toastAvisoVoltar && (
