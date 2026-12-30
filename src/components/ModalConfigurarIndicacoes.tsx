@@ -44,7 +44,7 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
   const [cupomPadrao, setCupomPadrao] = useState<string>('TRICO10');
   const [diasBonusPadrao, setDiasBonusPadrao] = useState<number>(30);
   const [linkDescontoMensal, setLinkDescontoMensal] = useState<string>('https://pay.kiwify.com.br/JafJtAb');
-  const [linkDescontoAnual, setLinkDescontoAnual] = useState<string>('https://pay.kiwify.com.br/xJvh2ab');
+  const [linkDescontoAnual, setLinkDescontoAnual] = useState<string>('https://pay.kiwify.com.br/hXCpAZt');
   const [influenciadores, setInfluenciadores] = useState<RegraInfluenciador[]>([]);
   const [historico, setHistorico] = useState<ItemHistoricoIndicacao[]>([]);
 
@@ -78,7 +78,7 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
       setCupomPadrao(config.cupomPadrao || 'TRICO10');
       setDiasBonusPadrao(config.diasBonusPadrao || 30);
       setLinkDescontoMensal(config.linkDescontoMensal || 'https://pay.kiwify.com.br/JafJtAb');
-      setLinkDescontoAnual(config.linkDescontoAnual || 'https://pay.kiwify.com.br/xJvh2ab');
+      setLinkDescontoAnual(config.linkDescontoAnual || 'https://pay.kiwify.com.br/hXCpAZt');
       setInfluenciadores(config.influenciadores || []);
 
       const hist = await buscarTodasIndicacoes();
@@ -440,7 +440,7 @@ export const ModalConfigurarIndicacoes: React.FC<ModalConfigurarIndicacoesProps>
                     type="url"
                     value={linkDescontoAnual}
                     onChange={e => setLinkDescontoAnual(e.target.value)}
-                    placeholder="https://pay.kiwify.com.br/xJvh2ab"
+                    placeholder="https://pay.kiwify.com.br/hXCpAZt"
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-teal-500 outline-none"
                   />
                   <p className="text-[11px] text-slate-500">Link de checkout da oferta anual com 10% de desconto gerado na Kiwify.</p>
