@@ -460,6 +460,16 @@ export const MinhaCapturaView: React.FC<MinhaCapturaViewProps> = ({
 
       setSessionId(saved.session.id);
       setSessoesSalvas(prev => [saved.session, ...prev.filter(s => s.id !== saved.session.id)]);
+
+      // Sem confirmação do Firestore, nada de sucesso: ficou só neste aparelho.
+      if (!saved.session.sincronizadoNuvem) {
+        setAlteracoesNaoSalvas(true);
+        setSalvoComSucessoRecente(false);
+        setConfirmacaoBanco(null);
+        mostrarAlerta('erro', `Não foi possível gravar "${areaCouro}" no banco de dados. O registro ficou salvo apenas neste aparelho e ainda não está no prontuário. Confira a internet e toque em Salvar novamente.`);
+        return;
+      }
+
       setAlteracoesNaoSalvas(false);
       setSalvoComSucessoRecente(true);
       setSalvando(false);
