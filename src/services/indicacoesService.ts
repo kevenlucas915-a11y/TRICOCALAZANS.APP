@@ -50,7 +50,7 @@ const CONFIG_PADRAO_FALLBACK: ConfigIndicacoes = {
   cupomPadrao: 'TRICO10',
   diasBonusPadrao: 30,
   linkDescontoMensal: 'https://pay.kiwify.com.br/JafJtAb',
-  linkDescontoAnual: 'https://pay.kiwify.com.br/xJvh2ab',
+  linkDescontoAnual: 'https://pay.kiwify.com.br/hXCpAZt',
   influenciadores: []
 };
 
