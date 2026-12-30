@@ -231,7 +231,9 @@ function recursosDoUsuario(usuario, configs) {
     base = RECURSOS_LEGADOS[plano] || RECURSOS_LEGADOS.gratuito;
   }
   if (snapshotCampanhaAtivo(usuario)) {
-    return mesclarRecursos(base, usuario.planoRecursos);
+    const recursos = mesclarRecursos(base, usuario.planoRecursos);
+    recursos.atlas = true;
+    return recursos;
   }
   return { ...base };
 }
@@ -1000,9 +1002,107 @@ import fs2 from "fs";
 import path2 from "path";
 import { getApps as getAdminApps2 } from "firebase-admin/app";
 import { getFirestore as getAdminFirestore2 } from "firebase-admin/firestore";
+
+// src/utils/comissoesIndicacoes.ts
+function tipoBeneficioDaRegra(regra) {
+  const tipo = regra?.tipoBeneficio;
+  return tipo === "dinheiro" || tipo === "ambos" ? tipo : "dias";
+}
+function ganhaDias(tipo) {
+  return tipo === "dias" || tipo === "ambos";
+}
+function ganhaDinheiro(tipo) {
+  return tipo === "dinheiro" || tipo === "ambos";
+}
+function porcentagemComissaoValida(valor) {
+  const numero = typeof valor === "number" ? valor : Number(valor);
+  if (!Number.isFinite(numero) || numero <= 0 || numero > 100) return void 0;
+  return numero;
+}
+function planoGeraComissao(planoId) {
+  return planoId === "mensal" || planoId === "anual";
+}
+function calcularComissaoCentavos(params) {
+  const tipo = params.tipoBeneficio ?? "dias";
+  if (!ganhaDinheiro(tipo)) return 0;
+  if (!planoGeraComissao(params.planoId)) return 0;
+  const porcentagem = porcentagemComissaoValida(params.porcentagemComissao);
+  if (porcentagem === void 0) return 0;
+  const valor = Number(params.valorCentavos);
+  if (!Number.isFinite(valor) || valor <= 0) return 0;
+  return Math.round(valor * porcentagem / 100);
+}
+
+// src/db/indicacoesStore.ts
 var FIRESTORE_DATABASE_ID2 = process.env.FIREBASE_DATABASE_ID || firebase_applet_config_default.firestoreDatabaseId;
 function dbAdminNomeado2() {
   return getAdminFirestore2(getAdminApps2()[0], FIRESTORE_DATABASE_ID2);
+}
+var FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId;
+var FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || firebase_applet_config_default.apiKey;
+function urlDocumentoRest(caminho) {
+  return `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID2}/documents/${caminho}?key=${FIREBASE_API_KEY}`;
+}
+function deValorRest(valor) {
+  if (!valor || typeof valor !== "object") return void 0;
+  if ("stringValue" in valor) return valor.stringValue;
+  if ("integerValue" in valor) return Number(valor.integerValue);
+  if ("doubleValue" in valor) return Number(valor.doubleValue);
+  if ("booleanValue" in valor) return valor.booleanValue;
+  if ("nullValue" in valor) return null;
+  if ("timestampValue" in valor) return valor.timestampValue;
+  if ("arrayValue" in valor) return (valor.arrayValue.values || []).map(deValorRest);
+  if ("mapValue" in valor) return deCamposRest(valor.mapValue.fields || {});
+  return void 0;
+}
+function deCamposRest(fields) {
+  const saida = {};
+  for (const [chave, valor] of Object.entries(fields || {})) saida[chave] = deValorRest(valor);
+  return saida;
+}
+function paraValorRest(valor) {
+  if (valor === null || valor === void 0) return { nullValue: null };
+  if (typeof valor === "string") return { stringValue: valor };
+  if (typeof valor === "boolean") return { booleanValue: valor };
+  if (typeof valor === "number") {
+    return Number.isInteger(valor) ? { integerValue: String(valor) } : { doubleValue: valor };
+  }
+  if (Array.isArray(valor)) return { arrayValue: { values: valor.map(paraValorRest) } };
+  if (typeof valor === "object") {
+    const fields = {};
+    for (const [chave, v] of Object.entries(valor)) {
+      if (v !== void 0) fields[chave] = paraValorRest(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(valor) };
+}
+async function lerDocumentoRest(caminho) {
+  const resposta = await fetch(urlDocumentoRest(caminho));
+  if (resposta.status === 404) return null;
+  if (!resposta.ok) {
+    throw new Error(`Firestore REST GET ${caminho} respondeu ${resposta.status}`);
+  }
+  const corpo = await resposta.json();
+  return deCamposRest(corpo.fields || {});
+}
+async function gravarDocumentoRest(caminho, dados, somenteSeNaoExistir = false) {
+  const campos = Object.keys(dados).filter((c) => dados[c] !== void 0);
+  const params = new URLSearchParams({ key: FIREBASE_API_KEY });
+  for (const campo of campos) params.append("updateMask.fieldPaths", campo);
+  if (somenteSeNaoExistir) params.set("currentDocument.exists", "false");
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID2}/documents/${caminho}?${params.toString()}`;
+  const fields = {};
+  for (const campo of campos) fields[campo] = paraValorRest(dados[campo]);
+  const resposta = await fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fields })
+  });
+  if (!resposta.ok) {
+    const texto = (await resposta.text().catch(() => "")).slice(0, 300);
+    throw new Error(`Firestore REST PATCH ${caminho} respondeu ${resposta.status}: ${texto}`);
+  }
 }
 var CONFIG_PADRAO = {
   porcentagemPadrao: 10,
@@ -1063,6 +1163,19 @@ if (dadosIniciais && dadosIniciais.config) {
 }
 async function obterConfigIndicacoesServer() {
   try {
+    const dados = await lerDocumentoRest("configuracoes_sistema/indicacoes");
+    if (dados) {
+      storeEmMemoria2.config = {
+        ...CONFIG_PADRAO,
+        ...dados,
+        influenciadores: Array.isArray(dados.influenciadores) ? dados.influenciadores : []
+      };
+      return storeEmMemoria2.config;
+    }
+  } catch (e) {
+    console.warn("N\xE3o foi poss\xEDvel ler config de indica\xE7\xF5es via REST:", e);
+  }
+  try {
     if (getAdminApps2().length > 0) {
       const db3 = dbAdminNomeado2();
       const doc2 = await db3.collection("configuracoes_sistema").doc("indicacoes").get();
@@ -1111,6 +1224,8 @@ function obterRegraParaUsuarioServer(email) {
         porcentagemDesconto: influenciador.porcentagemDesconto || config.porcentagemPadrao,
         codigoCupom: influenciador.codigoCupom || config.cupomPadrao,
         diasBonusIndicador: influenciador.diasBonusIndicador || config.diasBonusPadrao,
+        tipoBeneficio: tipoBeneficioDaRegra(influenciador),
+        porcentagemComissao: porcentagemComissaoValida(influenciador.porcentagemComissao),
         linkDescontoMensal: influenciador.linkDescontoMensal || linkMensalPadrao,
         linkDescontoAnual: influenciador.linkDescontoAnual || linkAnualPadrao,
         nomeInfluenciador: influenciador.nome
@@ -1122,28 +1237,81 @@ function obterRegraParaUsuarioServer(email) {
     porcentagemDesconto: config.porcentagemPadrao || 10,
     codigoCupom: config.cupomPadrao || "TRICO10",
     diasBonusIndicador: config.diasBonusPadrao || 30,
+    // Usuário comum (sem regra de parceira): só dias, nunca comissão.
+    tipoBeneficio: "dias",
+    porcentagemComissao: void 0,
     linkDescontoMensal: linkMensalPadrao,
     linkDescontoAnual: linkAnualPadrao
   };
 }
 async function registrarConversaoIndicacaoServer(item) {
+  const tipoBeneficio = item.tipoBeneficio ?? "dias";
+  const porcentagemComissao = porcentagemComissaoValida(item.porcentagemComissao);
+  const comissaoCentavos = calcularComissaoCentavos({
+    planoId: item.planoId,
+    valorCentavos: item.valorCentavos,
+    tipoBeneficio,
+    porcentagemComissao
+  });
+  const orderId = (item.kiwifyOrderId || "").trim();
   const novoItem = {
-    id: `ind_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    ...item,
+    id: orderId || `ind_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     data: (/* @__PURE__ */ new Date()).toISOString(),
     status: "aprovado",
-    ...item
+    tipoBeneficio,
+    porcentagemComissao,
+    comissaoCentavos,
+    comissaoStatus: comissaoCentavos > 0 ? "pendente" : "sem_comissao",
+    diasConcedidos: ganhaDias(tipoBeneficio) ? item.diasConcedidos : 0
   };
-  storeEmMemoria2.historico.unshift(novoItem);
-  salvarArquivoDisco2(storeEmMemoria2);
-  try {
-    if (getAdminApps2().length > 0) {
-      const db3 = dbAdminNomeado2();
-      await db3.collection("historico_indicacoes").doc(novoItem.id).set(novoItem);
+  if (orderId) {
+    const existente = await lerDocumentoRest(`historico_indicacoes/${encodeURIComponent(orderId)}`).catch(() => null);
+    if (existente) {
+      return { item: { id: orderId, ...existente }, criado: false };
     }
-  } catch (e) {
-    console.error("Erro ao registrar hist\xF3rico de indica\xE7\xE3o no Firestore:", e);
   }
-  return novoItem;
+  await gravarDocumentoRest(
+    `historico_indicacoes/${encodeURIComponent(novoItem.id)}`,
+    { ...novoItem },
+    Boolean(orderId)
+  );
+  storeEmMemoria2.historico = [
+    novoItem,
+    ...storeEmMemoria2.historico.filter((h) => h.id !== novoItem.id)
+  ];
+  salvarArquivoDisco2(storeEmMemoria2);
+  return { item: novoItem, criado: true };
+}
+async function buscarHistoricoIndicacaoServer(orderId) {
+  const limpo = (orderId || "").trim();
+  if (!limpo) return null;
+  const dados = await lerDocumentoRest(`historico_indicacoes/${encodeURIComponent(limpo)}`).catch(() => null);
+  return dados ? { id: limpo, ...dados } : null;
+}
+async function marcarReembolsoIndicacaoServer(orderId) {
+  const limpo = (orderId || "").trim();
+  if (!limpo) return false;
+  const existente = await lerDocumentoRest(`historico_indicacoes/${encodeURIComponent(limpo)}`).catch(() => null);
+  if (!existente) return false;
+  if (existente.status === "reembolsado") return true;
+  const agora = (/* @__PURE__ */ new Date()).toISOString();
+  await gravarDocumentoRest(`historico_indicacoes/${encodeURIComponent(limpo)}`, {
+    status: "reembolsado",
+    comissaoCentavos: 0,
+    comissaoStatus: "sem_comissao",
+    comissaoPagaEm: null,
+    updatedAt: agora
+  });
+  const emMemoria = storeEmMemoria2.historico.find((h) => h.id === limpo);
+  if (emMemoria) {
+    emMemoria.status = "reembolsado";
+    emMemoria.comissaoCentavos = 0;
+    emMemoria.comissaoStatus = "sem_comissao";
+    emMemoria.updatedAt = agora;
+    salvarArquivoDisco2(storeEmMemoria2);
+  }
+  return true;
 }
 async function listarHistoricoIndicacoesServer(filtroEmail) {
   try {
@@ -1247,8 +1415,8 @@ var FIRESTORE_DATABASE_ID3 = process.env.FIREBASE_DATABASE_ID || firebase_applet
 function dbAdminNomeado3() {
   return getAdminFirestore3(getAdminApps3()[0], FIRESTORE_DATABASE_ID3);
 }
-var FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId;
-var FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || firebase_applet_config_default.apiKey;
+var FIREBASE_PROJECT_ID2 = process.env.FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId;
+var FIREBASE_API_KEY2 = process.env.FIREBASE_API_KEY || firebase_applet_config_default.apiKey;
 function valorFirestoreRest(valor) {
   if (valor === null) return { nullValue: null };
   if (typeof valor === "string") return { stringValue: valor };
@@ -1258,9 +1426,9 @@ function valorFirestoreRest(valor) {
 }
 function montarRequisicaoAssinaturaPendente(email, dados) {
   const campos = Object.keys(dados);
-  const params = new URLSearchParams({ key: FIREBASE_API_KEY });
+  const params = new URLSearchParams({ key: FIREBASE_API_KEY2 });
   for (const campo of campos) params.append("updateMask.fieldPaths", campo);
-  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID3}/documents/assinaturas_pendentes/${encodeURIComponent(email)}?${params.toString()}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID2}/databases/${FIRESTORE_DATABASE_ID3}/documents/assinaturas_pendentes/${encodeURIComponent(email)}?${params.toString()}`;
   const fields = {};
   for (const campo of campos) fields[campo] = valorFirestoreRest(dados[campo]);
   return { url, corpo: { fields } };
@@ -1336,7 +1504,7 @@ app2.get("/api/kiwify/webhook", (_req, res) => {
     planosConfigurados: {
       degustacao: "https://pay.kiwify.com.br/ltmVSfe (R$ 5,00 / 7 dias)",
       mensal: "https://pay.kiwify.com.br/UzqmVk6 (R$ 69,90 / m\xEAs)",
-      anual: "https://pay.kiwify.com.br/Srqbf4k (12x R$ 49,90 / ano)"
+      anual: "https://pay.kiwify.com.br/hXCpAZt (12x R$ 49,90 / ano)"
     }
   });
 });
@@ -1359,7 +1527,9 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
     const trackingSrc = (payload.Tracking?.src || payload.tracking?.src || payload.src || payload.sck || payload.utm_source || payload.Tracking?.utm_source || payload.subscription?.tracking?.src || payload.Subscription?.tracking?.src || "").toString().trim().toLowerCase();
     console.log(`\u{1F4E6} Webhook Kiwify recebido: [${eventType || orderStatus}] para ${email || "sem email"} (Order: ${orderId}, Ref/SRC: ${trackingSrc || "nenhum"})`);
     const isAprovado = orderStatus === "paid" || orderStatus === "approved" || eventType === "order_approved" || eventType === "subscription_renewed" || eventType === "approved";
-    const isCancelado = orderStatus === "refunded" || orderStatus === "chargedback" || orderStatus === "canceled" || orderStatus === "cancelled" || eventType === "order_refunded" || eventType === "order_chargeback" || eventType === "subscription_canceled" || eventType === "subscription_cancelled";
+    const isReembolso = orderStatus === "refunded" || orderStatus === "chargedback" || eventType === "order_refunded" || eventType === "order_chargeback";
+    const isCancelado = isReembolso || orderStatus === "canceled" || orderStatus === "cancelled" || eventType === "subscription_canceled" || eventType === "subscription_cancelled";
+    const isRenovacao = eventType === "subscription_renewed";
     if (!isAprovado && !isCancelado) {
       console.log(`\u2139\uFE0F Webhook Kiwify ignorado (status n\xE3o aprovado nem cancelado): ${eventType || orderStatus || "sem status"}`);
       return res.status(200).json({ received: true, ignorado: eventType || orderStatus || "sem_status" });
@@ -1375,7 +1545,7 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
       planoId = "degustacao";
       ciclo = "mensal";
       diasValidade = 7;
-    } else if (payloadStr.includes("srqbf4k") || payloadStr.includes("xjvh2ab") || payloadStr.includes("anual") || valorCentavos > 2e4) {
+    } else if (payloadStr.includes("hxcpazt") || payloadStr.includes("srqbf4k") || payloadStr.includes("xjvh2ab") || payloadStr.includes("anual") || valorCentavos > 2e4) {
       planoId = "anual";
       ciclo = "anual";
       diasValidade = 365;
@@ -1410,10 +1580,30 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
           gravouDireto = true;
           via = "admin";
         }
-        if (isAprovado && trackingSrc && trackingSrc !== email) {
-          try {
-            const regraIndicador = obterRegraParaUsuarioServer(trackingSrc);
-            const diasBonus = regraIndicador.diasBonusIndicador || 30;
+      } catch (adminErr) {
+        console.error("Erro no caminho admin do webhook Kiwify, usando pendente via REST:", adminErr);
+      }
+    }
+    if (isReembolso) {
+      try {
+        const zerou = await marcarReembolsoIndicacaoServer(String(orderId));
+        if (zerou) console.log(`\u21A9\uFE0F Reembolso: comiss\xE3o do pedido ${orderId} zerada no hist\xF3rico.`);
+      } catch (indErr) {
+        console.error("Erro ao zerar comiss\xE3o do reembolso:", indErr);
+      }
+    } else if (isAprovado && !isRenovacao && trackingSrc && trackingSrc !== email) {
+      try {
+        const jaRegistrado = await buscarHistoricoIndicacaoServer(String(orderId));
+        if (jaRegistrado) {
+          console.log(`\u2139\uFE0F Indica\xE7\xE3o do pedido ${orderId} j\xE1 registrada; webhook repetido ignorado.`);
+        } else {
+          await obterConfigIndicacoesServer();
+          const regraIndicador = obterRegraParaUsuarioServer(trackingSrc);
+          const diasPrevistos = regraIndicador.tipoBeneficio === "dinheiro" ? 0 : regraIndicador.diasBonusIndicador || 30;
+          let diasCreditados = 0;
+          let indicadorNome = regraIndicador.nomeInfluenciador || "";
+          if (diasPrevistos > 0 && firebaseAdminComCredencial) {
+            const dbAdmin = dbAdminNomeado3();
             let indicadorSnapshot = await dbAdmin.collection("usuarios_profissionais").where("email", "==", trackingSrc).get();
             if (indicadorSnapshot.empty) {
               const docPorId = await dbAdmin.collection("usuarios_profissionais").doc(trackingSrc).get();
@@ -1422,42 +1612,47 @@ app2.post("/api/kiwify/webhook", async (req, res) => {
               }
             }
             if (!indicadorSnapshot.empty) {
-              for (const indDoc of indicadorSnapshot.docs) {
-                const dadosInd = indDoc.data() || {};
-                const validadeAtual = dadosInd.planoValidade ? new Date(dadosInd.planoValidade).getTime() : 0;
-                const baseTempo = validadeAtual > Date.now() ? validadeAtual : Date.now();
-                const novaValidadeIndicador = new Date(baseTempo + diasBonus * 24 * 60 * 60 * 1e3).toISOString();
-                await indDoc.ref.set({
-                  planoValidade: novaValidadeIndicador,
-                  planoStatus: "ativo",
-                  totalIndicacoesGanhas: (dadosInd.totalIndicacoesGanhas || 0) + 1,
-                  diasBonusAcumulados: (dadosInd.diasBonusAcumulados || 0) + diasBonus,
-                  updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-                }, { merge: true });
-                console.log(`\u{1F381} Indica\xE7\xE3o Premiada! ${dadosInd.email || trackingSrc} recebeu +${diasBonus} dias de b\xF4nus (nova validade: ${novaValidadeIndicador})`);
-                await registrarConversaoIndicacaoServer({
-                  indicadorEmail: dadosInd.email || trackingSrc,
-                  indicadorNome: dadosInd.nomeCompleto || dadosInd.nome || "",
-                  indicadoEmail: email,
-                  indicadoNome: nome,
-                  planoId,
-                  valorCentavos,
-                  diasConcedidos: diasBonus,
-                  cupomUtilizado: regraIndicador.codigoCupom
-                });
-              }
+              const indDoc = indicadorSnapshot.docs[0];
+              const dadosInd = indDoc.data() || {};
+              const validadeAtual = dadosInd.planoValidade ? new Date(dadosInd.planoValidade).getTime() : 0;
+              const baseTempo = validadeAtual > Date.now() ? validadeAtual : Date.now();
+              const novaValidadeIndicador = new Date(baseTempo + diasPrevistos * 24 * 60 * 60 * 1e3).toISOString();
+              await indDoc.ref.set({
+                planoValidade: novaValidadeIndicador,
+                planoStatus: "ativo",
+                totalIndicacoesGanhas: (dadosInd.totalIndicacoesGanhas || 0) + 1,
+                diasBonusAcumulados: (dadosInd.diasBonusAcumulados || 0) + diasPrevistos,
+                updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+              }, { merge: true });
+              diasCreditados = diasPrevistos;
+              indicadorNome = dadosInd.nomeCompleto || dadosInd.nome || indicadorNome;
+              console.log(`\u{1F381} Indica\xE7\xE3o Premiada! ${dadosInd.email || trackingSrc} recebeu +${diasPrevistos} dias de b\xF4nus (nova validade: ${novaValidadeIndicador})`);
             } else {
-              console.log(`\u2139\uFE0F Indicador com c\xF3digo/e-mail ${trackingSrc} n\xE3o encontrado para cr\xE9dito de b\xF4nus imediato.`);
+              console.log(`\u2139\uFE0F Indicador ${trackingSrc} n\xE3o encontrado para cr\xE9dito de dias; venda registrada mesmo assim.`);
             }
-          } catch (indErr) {
-            console.error("Erro ao processar b\xF4nus do programa de indica\xE7\xE3o:", indErr);
+          } else if (diasPrevistos > 0) {
+            console.log(`\u2139\uFE0F Dias b\xF4nus de ${trackingSrc} n\xE3o creditados: sem credencial do servidor. Comiss\xE3o/hist\xF3rico registrados.`);
+          }
+          const { item, criado } = await registrarConversaoIndicacaoServer({
+            indicadorEmail: trackingSrc,
+            indicadorNome,
+            indicadoEmail: email,
+            indicadoNome: nome,
+            planoId,
+            valorCentavos,
+            diasConcedidos: diasCreditados,
+            cupomUtilizado: regraIndicador.codigoCupom,
+            kiwifyOrderId: String(orderId),
+            tipoBeneficio: regraIndicador.tipoBeneficio,
+            porcentagemComissao: regraIndicador.porcentagemComissao
+          });
+          if (criado) {
+            console.log(`\u{1F9FE} Indica\xE7\xE3o registrada: ${trackingSrc} -> ${email} (${planoId}, comiss\xE3o ${item.comissaoCentavos} centavos).`);
           }
         }
-      } catch (adminErr) {
-        console.error("Erro no caminho admin do webhook Kiwify, usando pendente via REST:", adminErr);
+      } catch (indErr) {
+        console.error("Erro ao registrar indica\xE7\xE3o/comiss\xE3o:", indErr);
       }
-    } else if (isAprovado && trackingSrc && trackingSrc !== email) {
-      console.log(`\u2139\uFE0F B\xF4nus Indique & Ganhe para ${trackingSrc} fica pendente: sem credencial do servidor para creditar direto.`);
     }
     if (!gravouDireto) {
       await gravarAssinaturaPendenteRest(email, {
