@@ -381,7 +381,7 @@ app.post('/api/kiwify/webhook', async (req: Request, res: Response) => {
       return res.status(200).json({ received: true, aviso: 'E-mail do cliente não identificado' });
     }
 
-    // Identificar plano pelo link da oferta (ltmVSfe, UzqmVk6, Srqbf4k, JafJtAb, xJvh2ab), nome ou valor
+    // Identificar plano pelo link da oferta (ltmVSfe, UzqmVk6, Srqbf4k, JafJtAb, hXCpAZt), nome ou valor
     let planoId: 'degustacao' | 'mensal' | 'anual' = 'mensal';
     let ciclo: 'mensal' | 'anual' = 'mensal';
     let diasValidade = 30;
@@ -1279,7 +1279,7 @@ app.post('/api/indicacoes/config', async (req: Request, res: Response) => {
       cupomPadrao: (cupomPadrao || 'TRICO10').toUpperCase().trim(),
       diasBonusPadrao: Number(diasBonusPadrao) || 30,
       linkDescontoMensal: (linkDescontoMensal || 'https://pay.kiwify.com.br/JafJtAb').trim(),
-      linkDescontoAnual: (linkDescontoAnual || 'https://pay.kiwify.com.br/xJvh2ab').trim(),
+      linkDescontoAnual: (linkDescontoAnual || 'https://pay.kiwify.com.br/hXCpAZt').trim(),
       influenciadores: Array.isArray(influenciadores) ? influenciadores : []
     });
     return res.json({ sucesso: true, config: atualizado });

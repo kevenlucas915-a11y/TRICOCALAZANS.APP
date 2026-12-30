@@ -35,7 +35,7 @@ export interface ConfigIndicacoes {
   cupomPadrao: string; // ex: TRICO10
   diasBonusPadrao: number; // ex: 30
   linkDescontoMensal?: string; // ex: https://pay.kiwify.com.br/JafJtAb
-  linkDescontoAnual?: string; // ex: https://pay.kiwify.com.br/xJvh2ab
+  linkDescontoAnual?: string; // ex: https://pay.kiwify.com.br/hXCpAZt
   influenciadores: RegraInfluenciador[];
   atualizadoEm?: string;
 }

@@ -14,7 +14,7 @@ export const LINKS_KIWIFY = {
 
 export const LINKS_KIWIFY_DESCONTO = {
   mensal: 'https://pay.kiwify.com.br/JafJtAb',
-  anual: 'https://pay.kiwify.com.br/xJvh2ab'
+  anual: 'https://pay.kiwify.com.br/hXCpAZt'
 } as const;
 
 export interface RecursoPlano {
